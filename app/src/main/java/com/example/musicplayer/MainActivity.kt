@@ -10,11 +10,23 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,6 +112,7 @@ fun App(vm: MusicViewModel) {
     var tab by remember { mutableIntStateOf(1) }
     var showNow by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var pickSong by remember { mutableStateOf<Song?>(null) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
@@ -120,6 +133,7 @@ fun App(vm: MusicViewModel) {
         "Albums" to Icons.Filled.Album, "Playlists" to Icons.Filled.QueueMusic,
         "Settings" to Icons.Filled.Settings
     )
+    pickSong?.let { s -> PlaylistPickerDialog(vm, s) { pickSong = null } }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -139,7 +153,8 @@ fun App(vm: MusicViewModel) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                1 -> SongsScreen(songs, favs, vm) { showNow = true }
+                1 -> SongsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
+                3 -> PlaylistsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 4 -> SettingsScreen(vm)
                 else -> Center("${tabs[tab].first} - coming soon")
             }
@@ -148,7 +163,10 @@ fun App(vm: MusicViewModel) {
 }
 
 @Composable
-fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: () -> Unit) {
+fun SongsScreen(
+    songs: List<Song>, favs: Set<Long>, vm: MusicViewModel,
+    onAddToPlaylist: (Song) -> Unit, onOpen: () -> Unit
+) {
     var query by rememberSaveable { mutableStateOf("") }
     var onlyFav by rememberSaveable { mutableStateOf(false) }
     val shown = songs.filter { s ->
@@ -183,7 +201,8 @@ fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: 
                         onClick = { vm.play(shown, i); onOpen() },
                         onFav = { vm.toggleFavorite(s.id) },
                         onPlayNext = { vm.playNext(s) },
-                        onAddQueue = { vm.addToQueue(s) }
+                        onAddQueue = { vm.addToQueue(s) },
+                        onAddToPlaylist = { onAddToPlaylist(s) }
                     )
                 }
             }
@@ -194,7 +213,8 @@ fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: 
 @Composable
 fun SongRow(
     song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit,
-    onPlayNext: () -> Unit, onAddQueue: () -> Unit
+    onPlayNext: () -> Unit, onAddQueue: () -> Unit,
+    onAddToPlaylist: () -> Unit, onRemove: (() -> Unit)? = null
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -222,52 +242,359 @@ fun SongRow(
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                 DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; onPlayNext() })
                 DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; onAddQueue() })
+                DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; onAddToPlaylist() })
+                if (onRemove != null) {
+                    DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = { menu = false; onRemove() })
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val queue by vm.queue.collectAsState()
+    val current by vm.queueIndex.collectAsState()
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    var saveDlg by remember { mutableStateOf(false) }
+
+    // Local copy so dragging feels instant; committed to the player when the drag ends.
+    val local = remember { mutableStateListOf<QueueEntry>().apply { addAll(vm.queue.value) } }
+    var dragging by remember { mutableStateOf<Int?>(null) }
+    var dragFrom by remember { mutableIntStateOf(-1) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(queue) {
+        if (dragging == null) { local.clear(); local.addAll(queue) }
+    }
+    LaunchedEffect(Unit) {
+        val c = vm.queueIndex.value
+        if (c > 0) listState.scrollToItem(c - 1)
+    }
+
+    fun keysOf(list: List<QueueEntry>): List<String> {
+        val seen = HashMap<String, Int>()
+        return list.map {
+            val n = seen[it.mediaId] ?: 0
+            seen[it.mediaId] = n + 1
+            "${it.mediaId}#$n"
+        }
+    }
+    val keys = keysOf(local)
+    val currentKey = keysOf(queue).getOrNull(current)
+
+    if (saveDlg) {
+        NameDialog("Save queue as playlist", "Save", { saveDlg = false }) { vm.saveQueueAsPlaylist(it) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Text("Queue", fontSize = 32.sp, modifier = Modifier.weight(1f).padding(start = 4.dp))
+            IconButton(onClick = { scope.launch { listState.animateScrollToItem(maxOf(0, current)) } }) {
+                Icon(Icons.Filled.MyLocation, "Go to current song")
+            }
+            IconButton(onClick = { saveDlg = true }) {
+                Icon(Icons.Filled.PlaylistAdd, "Save as playlist")
+            }
+            IconButton(onClick = { vm.clearQueueExceptCurrent() }) {
+                Icon(Icons.Filled.DeleteSweep, "Clear queue")
+            }
+        }
+        if (local.isEmpty()) {
+            Center("Queue empty")
+        } else {
+            LazyColumn(state = listState, modifier = Modifier.fillMaxSize()) {
+                itemsIndexed(local, key = { i, _ -> keys.getOrElse(i) { "k$i" } }) { i, q ->
+                    val idxState = rememberUpdatedState(i)
+                    val isDrag = dragging == i
+                    val isCurrent = keys.getOrNull(i) == currentKey
+                    var menu by remember { mutableStateOf(false) }
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .zIndex(if (isDrag) 1f else 0f)
+                            .graphicsLayer { translationY = if (isDrag) dragOffset else 0f }
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .background(if (isDrag) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent)
+                                .combinedClickable(onClick = { vm.jumpTo(i) }, onLongClick = { menu = true })
+                                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Art(q.artwork, Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)))
+                            Spacer(Modifier.width(16.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    q.title, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.Unspecified
+                                )
+                                Text(
+                                    q.artist, fontSize = 13.sp, color = Color.Gray,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                Icons.Filled.DragHandle, "Reorder", tint = Color.Gray,
+                                modifier = Modifier.size(48.dp).padding(10.dp).pointerInput(Unit) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            dragging = idxState.value
+                                            dragFrom = idxState.value
+                                            dragOffset = 0f
+                                        },
+                                        onDragEnd = {
+                                            val to = dragging
+                                            val from = dragFrom
+                                            dragging = null
+                                            dragOffset = 0f
+                                            if (to != null && to != from) vm.moveQueueItem(from, to)
+                                        },
+                                        onDragCancel = {
+                                            dragging = null
+                                            dragOffset = 0f
+                                            local.clear(); local.addAll(vm.queue.value)
+                                        },
+                                        onDrag = { change, amount ->
+                                            change.consume()
+                                            dragOffset += amount.y
+                                            val from = dragging ?: return@detectDragGestures
+                                            val infos = listState.layoutInfo.visibleItemsInfo
+                                            val me = infos.firstOrNull { it.index == from } ?: return@detectDragGestures
+                                            val centre = me.offset + me.size / 2f + dragOffset
+                                            val target = infos.firstOrNull {
+                                                it.index != from && centre >= it.offset && centre < it.offset + it.size
+                                            }
+                                            if (target != null) {
+                                                local.add(target.index, local.removeAt(from))
+                                                dragOffset -= (target.offset - me.offset)
+                                                dragging = target.index
+                                            }
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Remove from queue") },
+                                onClick = { menu = false; vm.removeQueueItem(i) }
+                            )
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
-    val queue by vm.queue.collectAsState()
-    val current by vm.queueIndex.collectAsState()
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-            Text("Up next \u00B7 ${queue.size}", fontSize = 20.sp, modifier = Modifier.weight(1f))
-            TextButton(onClick = { vm.clearQueueExceptCurrent() }) { Text("Clear") }
+fun NameDialog(title: String, confirm: String = "Create", onDismiss: () -> Unit, onConfirm: (String) -> Boolean) {
+    var name by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = name, onValueChange = { name = it; error = false },
+                singleLine = true, isError = error,
+                placeholder = { Text("Playlist name") },
+                supportingText = { if (error) Text("Name empty or already used") }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (onConfirm(name.trim())) onDismiss() else error = true }) { Text(confirm) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun PlaylistPickerDialog(vm: MusicViewModel, song: Song, onDismiss: () -> Unit) {
+    val playlists by vm.playlists.collectAsState()
+    var creating by remember { mutableStateOf(false) }
+    if (creating) {
+        NameDialog("New playlist", "Create", { creating = false }) { n ->
+            val ok = vm.createPlaylist(n)
+            if (ok) { vm.addToPlaylist(n.trim(), song.id); onDismiss() }
+            ok
         }
-        if (queue.isEmpty()) {
-            Center("Queue empty")
-        } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(queue) { i, q ->
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add to playlist") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    "+ New playlist", color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().clickable { creating = true }.padding(vertical = 12.dp)
+                )
+                playlists.keys.forEach { name ->
+                    Text(
+                        name,
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable { vm.addToPlaylist(name, song.id); onDismiss() }
+                            .padding(vertical = 12.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
+fun BookmarkDialog(vm: MusicViewModel, songId: Long?, onDismiss: () -> Unit) {
+    val all by vm.bookmarks.collectAsState()
+    val ui by vm.ui.collectAsState()
+    val list = songId?.let { all[it] } ?: emptyList()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Bookmarks") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("Add at ${fmt(ui.positionMs)}", color = Color.Gray, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("Intro", "Favourite part", "Solo", "Chorus").forEach { l ->
+                        AssistChip(onClick = { vm.addBookmark(l) }, label = { Text(l) })
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                if (list.isEmpty()) Text("No bookmarks yet", color = Color.Gray)
+                list.forEachIndexed { i, b ->
                     Row(
-                        Modifier.fillMaxWidth().clickable { vm.jumpTo(i) }
-                            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        Modifier.fillMaxWidth().clickable { vm.seekTo(b.positionMs) }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Art(q.artwork, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                q.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                color = if (i == current) MaterialTheme.colorScheme.primary else Color.Unspecified
-                            )
-                            Text(q.artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(fmt(b.positionMs), color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(52.dp))
+                        Text(b.label, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { songId?.let { vm.deleteBookmark(it, i) } }) {
+                            Icon(Icons.Filled.Close, "Delete", tint = Color.Gray)
                         }
-                        IconButton(onClick = { vm.moveQueueItem(i, i - 1) }, Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Color.Gray)
-                        }
-                        IconButton(onClick = { vm.moveQueueItem(i, i + 1) }, Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Color.Gray)
-                        }
-                        IconButton(onClick = { vm.removeQueueItem(i) }, Modifier.size(36.dp)) {
-                            Icon(Icons.Filled.Close, "Remove", tint = Color.Gray)
-                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } }
+    )
+}
+
+@Composable
+fun PlaylistRow(name: String, count: Int, favorite: Boolean, onClick: () -> Unit, onDelete: (() -> Unit)?) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(56.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+            Alignment.Center
+        ) {
+            Icon(
+                if (favorite) Icons.Filled.Favorite else Icons.Filled.QueueMusic, null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("$count songs", fontSize = 13.sp, color = Color.Gray)
+        }
+        if (onDelete != null) {
+            IconButton(onClick = onDelete) { Icon(Icons.Filled.Delete, "Delete playlist", tint = Color.Gray) }
+        }
+    }
+}
+
+@Composable
+fun PlaylistsScreen(
+    songs: List<Song>, favs: Set<Long>, vm: MusicViewModel,
+    onAddToPlaylist: (Song) -> Unit, onOpen: () -> Unit
+) {
+    val playlists by vm.playlists.collectAsState()
+    val bookmarks by vm.bookmarks.collectAsState()
+    var open by rememberSaveable { mutableStateOf<String?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    val byId = remember(songs) { songs.associateBy { it.id } }
+
+    if (creating) NameDialog("New playlist", "Create", { creating = false }) { vm.createPlaylist(it) }
+    deleting?.let { n ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete playlist?") },
+            text = { Text("\"$n\" will be deleted. Your songs are not deleted.") },
+            confirmButton = {
+                TextButton(onClick = { vm.deletePlaylist(n); if (open == n) open = null; deleting = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } }
+        )
+    }
+
+    val current = open
+    if (current != null) {
+        val list = if (current == "Favorites") songs.filter { it.id in favs }
+        else (playlists[current] ?: emptyList()).mapNotNull { byId[it] }
+        BackHandler { open = null }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { open = null }) { Icon(Icons.Filled.ArrowBack, "Back") }
+                Text(current, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (list.isNotEmpty()) Button(onClick = { vm.play(list, 0); onOpen() }) { Text("Play all") }
+            }
+            if (list.isEmpty()) {
+                Center(if (current == "Favorites") "Songs la heart tap pannunga" else "Empty. Song ⋯ menu la Add to playlist")
+            } else {
+                LazyColumn(Modifier.fillMaxSize()) {
+                    itemsIndexed(list, key = { i, s -> "${s.id}#$i" }) { i, s ->
+                        SongRow(
+                            song = s, isFav = s.id in favs,
+                            onClick = { vm.play(list, i); onOpen() },
+                            onFav = { vm.toggleFavorite(s.id) },
+                            onPlayNext = { vm.playNext(s) },
+                            onAddQueue = { vm.addToQueue(s) },
+                            onAddToPlaylist = { onAddToPlaylist(s) },
+                            onRemove = if (current == "Favorites") null else ({ vm.removeFromPlaylist(current, s.id) })
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        val flat = bookmarks.flatMap { (id, l) -> l.mapNotNull { b -> byId[id]?.let { it to b } } }
+        LazyColumn(Modifier.fillMaxSize()) {
+            item {
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Playlists", fontSize = 32.sp, modifier = Modifier.weight(1f))
+                    Button(onClick = { creating = true }) { Text("New") }
+                }
+            }
+            item { PlaylistRow("Favorites", songs.count { it.id in favs }, true, { open = "Favorites" }, null) }
+            items(playlists.keys.toList()) { name ->
+                PlaylistRow(name, playlists[name]?.size ?: 0, false, { open = name }, { deleting = name })
+            }
+            item { Text("Bookmarks", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 4.dp)) }
+            if (flat.isEmpty()) {
+                item { Text("Now Playing la bookmark icon tap panni oru moment save pannunga", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp)) }
+            }
+            items(flat.size) { idx ->
+                val (s, b) = flat[idx]
+                Row(
+                    Modifier.fillMaxWidth().clickable { vm.play(listOf(s), 0, b.positionMs); onOpen() }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Filled.Bookmark, null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(b.label)
+                        Text("${s.title} \u00B7 ${fmt(b.positionMs)}", fontSize = 13.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -338,6 +665,8 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
     val favs by vm.favorites.collectAsState()
     val songId = ui.mediaId.toLongOrNull()
     val isFav = songId != null && songId in favs
+    var showBm by remember { mutableStateOf(false) }
+    if (showBm) BookmarkDialog(vm, songId) { showBm = false }
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -345,6 +674,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showBm = true }) { Icon(Icons.Filled.BookmarkBorder, "Bookmarks") }
             IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
             IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {
                 Icon(

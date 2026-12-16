@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class PlayerUi(
     val hasMedia: Boolean = false,
@@ -36,6 +38,8 @@ data class QueueEntry(
     val artist: String,
     val artwork: Uri?
 )
+
+data class Bookmark(val positionMs: Long, val label: String)
 
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -63,6 +67,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _queueIndex = MutableStateFlow(0)
     val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
 
+    private val _playlists = MutableStateFlow(loadPlaylists())
+    val playlists: StateFlow<Map<String, List<Long>>> = _playlists.asStateFlow()
+
+    private val _bookmarks = MutableStateFlow(loadBookmarks())
+    val bookmarks: StateFlow<Map<Long, List<Bookmark>>> = _bookmarks.asStateFlow()
+
+    private var restored = false
     private var controller: MediaController? = null
 
     private val listener = object : Player.Listener {
@@ -71,6 +82,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                 refreshQueue(player)
             }
+            if (events.containsAny(
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_TIMELINE_CHANGED
+                )
+            ) persistQueue(player)
         }
     }
 
@@ -83,6 +100,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             c.addListener(listener)
             refresh(c)
             refreshQueue(c)
+            tryRestore()
         }, ContextCompat.getMainExecutor(app))
 
         viewModelScope.launch {
@@ -94,7 +112,10 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun loadSongs() {
-        viewModelScope.launch { _songs.value = SongRepository.loadSongs(getApplication()) }
+        viewModelScope.launch {
+            _songs.value = SongRepository.loadSongs(getApplication())
+            tryRestore()
+        }
     }
 
     private fun Song.toMediaItem(): MediaItem =
@@ -114,9 +135,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         Toast.makeText(getApplication<Application>(), msg, Toast.LENGTH_SHORT).show()
 
     /** Plays [index] of [list] (the list the user is currently looking at). */
-    fun play(list: List<Song>, index: Int) {
+    fun play(list: List<Song>, index: Int, startMs: Long = 0L) {
         val c = controller ?: return
-        c.setMediaItems(list.map { it.toMediaItem() }, index, 0L)
+        c.setMediaItems(list.map { it.toMediaItem() }, index, startMs)
         c.prepare()
         c.play()
     }
@@ -153,6 +174,126 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val cur = c.currentMediaItemIndex
         if (cur < c.mediaItemCount - 1) c.removeMediaItems(cur + 1, c.mediaItemCount)
         if (cur > 0) c.removeMediaItems(0, cur)
+    }
+
+    // ---------- Playlists ----------
+    fun createPlaylist(name: String): Boolean {
+        val n = name.trim()
+        if (n.isEmpty() || n == "Favorites" || _playlists.value.containsKey(n)) return false
+        updatePlaylists(_playlists.value + (n to emptyList()))
+        return true
+    }
+
+    fun deletePlaylist(name: String) = updatePlaylists(_playlists.value - name)
+
+    fun addToPlaylist(name: String, songId: Long) {
+        val cur = _playlists.value[name] ?: return
+        if (songId in cur) { toast("Already in $name"); return }
+        updatePlaylists(_playlists.value + (name to (cur + songId)))
+        toast("Added to $name")
+    }
+
+    fun removeFromPlaylist(name: String, songId: Long) {
+        val cur = _playlists.value[name] ?: return
+        updatePlaylists(_playlists.value + (name to cur.filter { it != songId }))
+    }
+
+    fun saveQueueAsPlaylist(name: String): Boolean {
+        val ids = _queue.value.mapNotNull { it.mediaId.toLongOrNull() }.distinct()
+        if (ids.isEmpty() || !createPlaylist(name)) return false
+        updatePlaylists(_playlists.value + (name.trim() to ids))
+        toast("Queue saved as playlist")
+        return true
+    }
+
+    private fun updatePlaylists(m: Map<String, List<Long>>) {
+        _playlists.value = m
+        val o = JSONObject()
+        m.forEach { (k, v) -> o.put(k, JSONArray(v)) }
+        prefs.edit().putString("playlists", o.toString()).apply()
+    }
+
+    private fun loadPlaylists(): Map<String, List<Long>> {
+        val out = LinkedHashMap<String, List<Long>>()
+        try {
+            val o = JSONObject(prefs.getString("playlists", "{}") ?: "{}")
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val a = o.getJSONArray(k)
+                out[k] = (0 until a.length()).map { i -> a.getLong(i) }
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    // ---------- Bookmarks ----------
+    fun addBookmark(label: String) {
+        val c = controller ?: return
+        val id = c.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val list = (_bookmarks.value[id] ?: emptyList()) + Bookmark(c.currentPosition, label)
+        updateBookmarks(_bookmarks.value + (id to list.sortedBy { it.positionMs }))
+        toast("Bookmark added")
+    }
+
+    fun deleteBookmark(songId: Long, index: Int) {
+        val list = _bookmarks.value[songId] ?: return
+        updateBookmarks(_bookmarks.value + (songId to list.filterIndexed { i, _ -> i != index }))
+    }
+
+    private fun updateBookmarks(m: Map<Long, List<Bookmark>>) {
+        _bookmarks.value = m
+        val o = JSONObject()
+        m.forEach { (id, list) ->
+            val arr = JSONArray()
+            list.forEach { b -> arr.put(JSONObject().put("p", b.positionMs).put("l", b.label)) }
+            o.put(id.toString(), arr)
+        }
+        prefs.edit().putString("bookmarks", o.toString()).apply()
+    }
+
+    private fun loadBookmarks(): Map<Long, List<Bookmark>> {
+        val out = LinkedHashMap<Long, List<Bookmark>>()
+        try {
+            val o = JSONObject(prefs.getString("bookmarks", "{}") ?: "{}")
+            val it = o.keys()
+            while (it.hasNext()) {
+                val k = it.next()
+                val a = o.getJSONArray(k)
+                val id = k.toLongOrNull() ?: continue
+                out[id] = (0 until a.length()).map { i ->
+                    val b = a.getJSONObject(i)
+                    Bookmark(b.getLong("p"), b.getString("l"))
+                }
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    // ---------- Queue restore ----------
+    private fun persistQueue(p: Player) {
+        if (p.mediaItemCount == 0) return
+        val ids = (0 until p.mediaItemCount).joinToString(",") { p.getMediaItemAt(it).mediaId }
+        prefs.edit()
+            .putString("queue", ids)
+            .putInt("qindex", p.currentMediaItemIndex)
+            .putLong("qpos", p.currentPosition)
+            .apply()
+    }
+
+    private fun tryRestore() {
+        val c = controller ?: return
+        val all = _songs.value
+        if (restored || all.isEmpty()) return
+        restored = true
+        if (c.mediaItemCount > 0) return
+        val byId = all.associateBy { it.id }
+        val list = (prefs.getString("queue", "") ?: "").split(",")
+            .mapNotNull { it.toLongOrNull() }.mapNotNull { byId[it] }
+        if (list.isEmpty()) return
+        val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
+        c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
+        c.prepare()
     }
 
     fun toggleFavorite(id: Long) {
