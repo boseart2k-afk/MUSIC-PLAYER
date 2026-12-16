@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -763,6 +764,50 @@ fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: (
 }
 
 @Composable
+fun SleepTimerDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val left by SleepTimer.leftMs.collectAsState()
+    val eos by SleepTimer.endOfSong.collectAsState()
+    val active = left > 0 || eos
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                if (left > 0) Text("Music stops in ${fmt(left)}", color = MaterialTheme.colorScheme.primary)
+                if (eos) Text("Music stops after this song", color = MaterialTheme.colorScheme.primary)
+                listOf(15, 30, 45, 60).forEach { m ->
+                    Text(
+                        "$m minutes",
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                SleepTimer.start(m)
+                                Toast.makeText(ctx, "Sleep timer: $m min", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                            .padding(vertical = 12.dp)
+                    )
+                }
+                Text(
+                    "End of this song",
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            SleepTimer.stopAfterCurrentSong()
+                            Toast.makeText(ctx, "Will stop after this song", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                        .padding(vertical = 12.dp)
+                )
+            }
+        },
+        confirmButton = {
+            if (active) TextButton(onClick = { SleepTimer.cancel(); onDismiss() }) { Text("Turn off") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
 fun SettingsScreen(vm: MusicViewModel) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
@@ -826,6 +871,11 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
     val songId = ui.mediaId.toLongOrNull()
     val isFav = songId != null && songId in favs
     var showBm by remember { mutableStateOf(false) }
+    var showSleep by remember { mutableStateOf(false) }
+    val sleepLeft by SleepTimer.leftMs.collectAsState()
+    val sleepEos by SleepTimer.endOfSong.collectAsState()
+    val sleepOn = sleepLeft > 0 || sleepEos
+    if (showSleep) SleepTimerDialog { showSleep = false }
     if (showBm) BookmarkDialog(vm, songId) { showBm = false }
     Column(
         Modifier.fillMaxSize().padding(24.dp),
@@ -834,6 +884,12 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = { showSleep = true }) {
+                Icon(
+                    Icons.Filled.Bedtime, "Sleep timer",
+                    tint = if (sleepOn) MaterialTheme.colorScheme.primary else LocalContentColor.current
+                )
+            }
             IconButton(onClick = { showBm = true }) { Icon(Icons.Filled.BookmarkBorder, "Bookmarks") }
             IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
             IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {

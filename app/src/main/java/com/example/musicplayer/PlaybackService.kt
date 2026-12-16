@@ -2,6 +2,8 @@ package com.example.musicplayer
 
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -21,6 +23,12 @@ class PlaybackService : MediaSessionService() {
             )
             .setHandleAudioBecomingNoisy(true) // pause when headphones unplug
             .build()
+        SleepTimer.player = player
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                SleepTimer.onTransition(reason)
+            }
+        })
         session = MediaSession.Builder(this, player).build()
     }
 
@@ -32,6 +40,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        SleepTimer.cancel()
+        SleepTimer.player = null
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()
