@@ -27,6 +27,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import java.util.Calendar
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -154,7 +158,9 @@ fun App(vm: MusicViewModel) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
+                0 -> HomeScreen(songs, favs, vm) { showNow = true }
                 1 -> SongsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
+                2 -> GroupsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 3 -> PlaylistsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 4 -> SettingsScreen(vm)
                 else -> Center("${tabs[tab].first} - coming soon")
@@ -599,6 +605,159 @@ fun PlaylistsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+data class Group(val key: String, val title: String, val subtitle: String, val artwork: Any?, val songs: List<Song>)
+
+private fun buildGroups(songs: List<Song>, mode: Int): List<Group> {
+    val raw: List<Group> = if (mode == 0) {
+        songs.groupBy { it.albumId }.map { (id, l) ->
+            Group("a$id", l.first().album, "${l.first().artist} \u00B7 ${l.size} songs", l.first().artworkUri, l)
+        }
+    } else {
+        songs.groupBy { it.artist }.map { (name, l) ->
+            Group("r$name", name, "${l.size} songs", l.first().artworkUri, l)
+        }
+    }
+    return raw.sortedBy { it.title.lowercase() }
+}
+
+@Composable
+fun GroupsScreen(
+    songs: List<Song>, favs: Set<Long>, vm: MusicViewModel,
+    onAddToPlaylist: (Song) -> Unit, onOpen: () -> Unit
+) {
+    var mode by rememberSaveable { mutableIntStateOf(0) }
+    var openKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val groups = remember(songs, mode) { buildGroups(songs, mode) }
+    val opened = groups.firstOrNull { it.key == openKey }
+
+    if (songs.isEmpty()) { Center("Songs onnum kedaikala"); return }
+
+    if (opened != null) {
+        val list = opened.songs
+        BackHandler { openKey = null }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { openKey = null }) { Icon(Icons.Filled.ArrowBack, "Back") }
+                Column(Modifier.weight(1f)) {
+                    Text(opened.title, fontSize = 22.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(opened.subtitle, fontSize = 13.sp, color = Color.Gray, maxLines = 1)
+                }
+            }
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(onClick = { vm.play(list, 0); onOpen() }) { Text("Play") }
+                OutlinedButton(onClick = { vm.play(list.shuffled(), 0); onOpen() }) { Text("Shuffle") }
+            }
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(list, key = { i, s -> "${s.id}#$i" }) { i, s ->
+                    SongRow(
+                        song = s, isFav = s.id in favs,
+                        onClick = { vm.play(list, i); onOpen() },
+                        onFav = { vm.toggleFavorite(s.id) },
+                        onPlayNext = { vm.playNext(s) },
+                        onAddQueue = { vm.addToQueue(s) },
+                        onAddToPlaylist = { onAddToPlaylist(s) }
+                    )
+                }
+            }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Albums") })
+                FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("Artists") })
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(groups.size) { i ->
+                    val g = groups[i]
+                    Column(Modifier.clickable { openKey = g.key }) {
+                        Art(g.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(18.dp)))
+                        Spacer(Modifier.height(6.dp))
+                        Text(g.title, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(g.subtitle, fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StatBox(label: String, value: Int, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
+        Text("$value", fontSize = 22.sp)
+        Text(label, fontSize = 12.sp, color = Color.Gray)
+    }
+}
+
+@Composable
+fun SongCarousel(list: List<Song>, vm: MusicViewModel, onOpen: () -> Unit) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        itemsIndexed(list) { i, s ->
+            Column(Modifier.width(128.dp).clickable { vm.play(list, i); onOpen() }) {
+                Art(s.artworkUri, Modifier.size(128.dp).clip(RoundedCornerShape(18.dp)))
+                Spacer(Modifier.height(6.dp))
+                Text(s.title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(s.artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: () -> Unit) {
+    val recentIds by vm.recent.collectAsState()
+    val byId = remember(songs) { songs.associateBy { it.id } }
+    val recent = recentIds.mapNotNull { byId[it] }
+    val added = remember(songs) { songs.sortedByDescending { it.dateAdded }.take(15) }
+    val favSongs = songs.filter { it.id in favs }
+    val hour = remember { Calendar.getInstance().get(Calendar.HOUR_OF_DAY) }
+    val greeting = when {
+        hour < 12 -> "Good morning"
+        hour < 17 -> "Good afternoon"
+        else -> "Good evening"
+    }
+    if (songs.isEmpty()) { Center("Songs onnum kedaikala"); return }
+
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        item {
+            Column(Modifier.padding(start = 20.dp, top = 16.dp)) {
+                Text(greeting, fontSize = 32.sp)
+                Text("Your offline collection", fontSize = 13.sp, color = Color.Gray)
+            }
+        }
+        item {
+            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatBox("Songs", songs.size, Modifier.weight(1f))
+                StatBox("Albums", songs.map { it.albumId }.distinct().size, Modifier.weight(1f))
+                StatBox("Favorites", favSongs.size, Modifier.weight(1f))
+            }
+        }
+        item {
+            Button(onClick = { vm.play(songs.shuffled(), 0); onOpen() }, modifier = Modifier.padding(horizontal = 20.dp)) {
+                Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Shuffle all")
+            }
+        }
+        if (recent.isNotEmpty()) {
+            item { Text("Recently played", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+            item { SongCarousel(recent, vm, onOpen) }
+        }
+        item { Text("Recently added", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+        item { SongCarousel(added, vm, onOpen) }
+        if (favSongs.isNotEmpty()) {
+            item { Text("Favorites", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+            item { SongCarousel(favSongs, vm, onOpen) }
         }
     }
 }

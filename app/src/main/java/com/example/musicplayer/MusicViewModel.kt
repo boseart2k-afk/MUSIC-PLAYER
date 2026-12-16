@@ -75,6 +75,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _bookmarks = MutableStateFlow(loadBookmarks())
     val bookmarks: StateFlow<Map<Long, List<Bookmark>>> = _bookmarks.asStateFlow()
 
+    private val _recent = MutableStateFlow(
+        (prefs.getString("recent", "") ?: "").split(",").mapNotNull { it.toLongOrNull() }
+    )
+    val recent: StateFlow<List<Long>> = _recent.asStateFlow()
+
     private var restored = false
     private var controller: MediaController? = null
 
@@ -90,6 +95,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     Player.EVENT_TIMELINE_CHANGED
                 )
             ) persistQueue(player)
+            if (player.isPlaying &&
+                events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)
+            ) {
+                player.currentMediaItem?.mediaId?.toLongOrNull()?.let { addRecent(it) }
+            }
         }
     }
 
@@ -298,6 +308,13 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
         c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
         c.prepare()
+    }
+
+    private fun addRecent(id: Long) {
+        if (_recent.value.firstOrNull() == id) return
+        val list = (listOf(id) + _recent.value.filter { it != id }).take(20)
+        _recent.value = list
+        prefs.edit().putString("recent", list.joinToString(",")).apply()
     }
 
     fun toggleFavorite(id: Long) {

@@ -16,7 +16,8 @@ object SongRepository {
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ALBUM_ID,
-            MediaStore.Audio.Media.DURATION
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATE_ADDED
         )
         val selection =
             "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} >= 30000"
@@ -30,6 +31,7 @@ object SongRepository {
             val album = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
             val albumId = c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val dur = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val added = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             while (c.moveToNext()) {
                 val sid = c.getLong(id)
                 val a = c.getString(artist)
@@ -40,7 +42,8 @@ object SongRepository {
                     album = c.getString(album) ?: "Unknown album",
                     albumId = c.getLong(albumId),
                     durationMs = c.getLong(dur),
-                    uri = ContentUris.withAppendedId(collection, sid)
+                    uri = ContentUris.withAppendedId(collection, sid),
+                    dateAdded = c.getLong(added)
                 )
             }
         }

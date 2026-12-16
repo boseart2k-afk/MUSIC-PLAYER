@@ -10,7 +10,8 @@ data class Song(
     val album: String,
     val albumId: Long,
     val durationMs: Long,
-    val uri: Uri
+    val uri: Uri,
+    val dateAdded: Long = 0
 ) {
     val artworkUri: Uri
         get() = ContentUris.withAppendedId(
