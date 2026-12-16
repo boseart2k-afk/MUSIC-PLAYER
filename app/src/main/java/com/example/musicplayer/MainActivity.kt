@@ -11,15 +11,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,18 +36,26 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 
-private val Accent = Color(0xFF1ED6A0)
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
+            val vm: MusicViewModel = viewModel()
+            val accent by vm.accent.collectAsState()
+            val soft by vm.softDark.collectAsState()
+            val bg = if (soft) Color(0xFF16161C) else Color.Black
             MaterialTheme(
                 colorScheme = darkColorScheme(
-                    primary = Accent, background = Color.Black, surface = Color.Black,
-                    onBackground = Color.White, onSurface = Color.White
+                    primary = Color(accent),
+                    background = bg,
+                    surface = bg,
+                    surfaceVariant = if (soft) Color(0xFF22222A) else Color(0xFF121212),
+                    onBackground = Color.White,
+                    onSurface = Color.White
                 )
-            ) { Surface(Modifier.fillMaxSize(), color = Color.Black) { App() } }
+            ) {
+                Surface(Modifier.fillMaxSize(), color = bg) { App(vm) }
+            }
         }
     }
 }
@@ -57,7 +68,7 @@ private fun hasAudio(ctx: Context) =
     ContextCompat.checkSelfPermission(ctx, audioPermission()) == PackageManager.PERMISSION_GRANTED
 
 @Composable
-fun App(vm: MusicViewModel = viewModel()) {
+fun App(vm: MusicViewModel) {
     val ctx = LocalContext.current
     var granted by remember { mutableStateOf(hasAudio(ctx)) }
     val launcher = rememberLauncherForActivityResult(
@@ -71,7 +82,7 @@ fun App(vm: MusicViewModel = viewModel()) {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(Icons.Filled.MusicNote, null, tint = Accent, modifier = Modifier.size(64.dp))
+            Icon(Icons.Filled.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
             Spacer(Modifier.height(16.dp))
             Text("Music access venum", fontSize = 22.sp)
             Spacer(Modifier.height(8.dp))
@@ -90,6 +101,7 @@ fun App(vm: MusicViewModel = viewModel()) {
     var showNow by remember { mutableStateOf(false) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
+    val favs by vm.favorites.collectAsState()
 
     if (showNow) {
         BackHandler { showNow = false }
@@ -103,11 +115,11 @@ fun App(vm: MusicViewModel = viewModel()) {
         "Settings" to Icons.Filled.Settings
     )
     Scaffold(
-        containerColor = Color.Black,
+        containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
             Column {
                 if (ui.hasMedia) MiniPlayer(ui, vm) { showNow = true }
-                NavigationBar(containerColor = Color.Black) {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.background) {
                     tabs.forEachIndexed { i, (label, icon) ->
                         NavigationBarItem(
                             selected = tab == i, onClick = { tab = i },
@@ -120,25 +132,100 @@ fun App(vm: MusicViewModel = viewModel()) {
         }
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
-            if (tab == 1) {
-                if (songs.isEmpty()) Center("Songs onnum kedaikala")
-                else LazyColumn {
-                    itemsIndexed(songs, key = { _, s -> s.id }) { i, s ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { vm.play(i); showNow = true }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Art(s.artworkUri, Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)))
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(s.artist, fontSize = 13.sp, color = Color.Gray, maxLines = 1)
-                            }
-                        }
-                    }
+            when (tab) {
+                1 -> SongsScreen(songs, favs, vm) { showNow = true }
+                4 -> SettingsScreen(vm)
+                else -> Center("${tabs[tab].first} - coming soon")
+            }
+        }
+    }
+}
+
+@Composable
+fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: () -> Unit) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var onlyFav by rememberSaveable { mutableStateOf(false) }
+    val shown = songs.filter { s ->
+        (!onlyFav || s.id in favs) &&
+            (query.isBlank() || s.title.contains(query, true) || s.artist.contains(query, true))
+    }
+    Column(Modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text("Search songs or artists") },
+            leadingIcon = { Icon(Icons.Filled.Search, null) },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !onlyFav, onClick = { onlyFav = false }, label = { Text("All ${songs.size}") })
+            FilterChip(
+                selected = onlyFav, onClick = { onlyFav = true },
+                label = { Text("Favorites ${songs.count { it.id in favs }}") }
+            )
+        }
+        if (shown.isEmpty()) {
+            Center(if (onlyFav) "Favorites onnum illa. Song la heart tap pannunga" else "Songs onnum kedaikala")
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(shown, key = { _, s -> s.id }) { i, s ->
+                    SongRow(
+                        song = s,
+                        isFav = s.id in favs,
+                        onClick = { vm.play(shown, i); onOpen() },
+                        onFav = { vm.toggleFavorite(s.id) }
+                    )
                 }
-            } else Center("${tabs[tab].first} - coming soon")
+            }
+        }
+    }
+}
+
+@Composable
+fun SongRow(song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Art(song.artworkUri, Modifier.size(52.dp).clip(RoundedCornerShape(8.dp)))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(song.artist, fontSize = 13.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        IconButton(onClick = onFav) {
+            Icon(
+                if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                "Favorite",
+                tint = if (isFav) MaterialTheme.colorScheme.primary else Color.Gray
+            )
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(vm: MusicViewModel) {
+    val accent by vm.accent.collectAsState()
+    val soft by vm.softDark.collectAsState()
+    val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
+    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Accent colour", fontSize = 16.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            colors.forEach { c ->
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(Color(c))
+                        .then(if (c == accent) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
+                        .clickable { vm.setAccent(c) }
+                )
+            }
+        }
+        Text("Background", fontSize = 16.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !soft, onClick = { vm.setSoftDark(false) }, label = { Text("AMOLED Black") })
+            FilterChip(selected = soft, onClick = { vm.setSoftDark(true) }, label = { Text("Soft Dark") })
         }
     }
 }
@@ -157,8 +244,8 @@ fun Art(uri: Any?, modifier: Modifier) {
 @Composable
 fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF121212)).clickable(onClick = onOpen)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onOpen).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Art(ui.artwork, Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)))
@@ -167,8 +254,11 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
             Text(ui.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(ui.artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1)
         }
-        IconButton(onClick = vm::togglePlay) {
-            Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", tint = Accent)
+        IconButton(onClick = { vm.togglePlay() }) {
+            Icon(
+                if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                "Play/Pause", tint = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }
@@ -176,12 +266,23 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
 @Composable
 fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit) {
     val ui by vm.ui.collectAsState()
+    val favs by vm.favorites.collectAsState()
+    val songId = ui.mediaId.toLongOrNull()
+    val isFav = songId != null && songId in favs
     Column(
         Modifier.fillMaxSize().padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Row(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {
+                Icon(
+                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    "Favorite",
+                    tint = if (isFav) MaterialTheme.colorScheme.primary else Color.Gray
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         Art(ui.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)))
@@ -200,16 +301,18 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            IconButton(onClick = vm::previous, Modifier.size(56.dp)) {
+            IconButton(onClick = { vm.previous() }, Modifier.size(56.dp)) {
                 Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp))
             }
             FilledIconButton(
-                onClick = vm::togglePlay, Modifier.size(72.dp),
-                colors = IconButtonDefaults.filledIconButtonColors(containerColor = Accent, contentColor = Color.Black)
+                onClick = { vm.togglePlay() }, Modifier.size(72.dp),
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.Black
+                )
             ) {
                 Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(40.dp))
             }
-            IconButton(onClick = vm::next, Modifier.size(56.dp)) {
+            IconButton(onClick = { vm.next() }, Modifier.size(56.dp)) {
                 Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp))
             }
         }
