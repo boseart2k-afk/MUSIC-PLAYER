@@ -99,13 +99,19 @@ fun App(vm: MusicViewModel) {
 
     var tab by remember { mutableIntStateOf(1) }
     var showNow by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
 
+    if (showQueue) {
+        BackHandler { showQueue = false }
+        QueueScreen(vm) { showQueue = false }
+        return
+    }
     if (showNow) {
         BackHandler { showNow = false }
-        NowPlaying(vm) { showNow = false }
+        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true })
         return
     }
 
@@ -175,7 +181,9 @@ fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: 
                         song = s,
                         isFav = s.id in favs,
                         onClick = { vm.play(shown, i); onOpen() },
-                        onFav = { vm.toggleFavorite(s.id) }
+                        onFav = { vm.toggleFavorite(s.id) },
+                        onPlayNext = { vm.playNext(s) },
+                        onAddQueue = { vm.addToQueue(s) }
                     )
                 }
             }
@@ -184,7 +192,11 @@ fun SongsScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: 
 }
 
 @Composable
-fun SongRow(song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit) {
+fun SongRow(
+    song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit,
+    onPlayNext: () -> Unit, onAddQueue: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick)
             .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
@@ -202,6 +214,63 @@ fun SongRow(song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit) 
                 "Favorite",
                 tint = if (isFav) MaterialTheme.colorScheme.primary else Color.Gray
             )
+        }
+        Box {
+            IconButton(onClick = { menu = true }) {
+                Icon(Icons.Filled.MoreVert, "More", tint = Color.Gray)
+            }
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text("Play next") }, onClick = { menu = false; onPlayNext() })
+                DropdownMenuItem(text = { Text("Add to queue") }, onClick = { menu = false; onAddQueue() })
+            }
+        }
+    }
+}
+
+@Composable
+fun QueueScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val queue by vm.queue.collectAsState()
+    val current by vm.queueIndex.collectAsState()
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Text("Up next \u00B7 ${queue.size}", fontSize = 20.sp, modifier = Modifier.weight(1f))
+            TextButton(onClick = { vm.clearQueueExceptCurrent() }) { Text("Clear") }
+        }
+        if (queue.isEmpty()) {
+            Center("Queue empty")
+        } else {
+            LazyColumn(Modifier.fillMaxSize()) {
+                itemsIndexed(queue) { i, q ->
+                    Row(
+                        Modifier.fillMaxWidth().clickable { vm.jumpTo(i) }
+                            .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Art(q.artwork, Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                q.title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (i == current) MaterialTheme.colorScheme.primary else Color.Unspecified
+                            )
+                            Text(q.artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        IconButton(onClick = { vm.moveQueueItem(i, i - 1) }, Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Color.Gray)
+                        }
+                        IconButton(onClick = { vm.moveQueueItem(i, i + 1) }, Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Color.Gray)
+                        }
+                        IconButton(onClick = { vm.removeQueueItem(i) }, Modifier.size(36.dp)) {
+                            Icon(Icons.Filled.Close, "Remove", tint = Color.Gray)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -264,7 +333,7 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit) {
+fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val favs by vm.favorites.collectAsState()
     val songId = ui.mediaId.toLongOrNull()
@@ -276,6 +345,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
             Spacer(Modifier.weight(1f))
+            IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
             IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {
                 Icon(
                     if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,

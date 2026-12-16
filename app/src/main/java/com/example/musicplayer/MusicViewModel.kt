@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,6 +30,13 @@ data class PlayerUi(
     val durationMs: Long = 0
 )
 
+data class QueueEntry(
+    val mediaId: String,
+    val title: String,
+    val artist: String,
+    val artwork: Uri?
+)
+
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -49,10 +57,21 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _softDark = MutableStateFlow(prefs.getBoolean("softDark", false))
     val softDark: StateFlow<Boolean> = _softDark.asStateFlow()
 
+    private val _queue = MutableStateFlow<List<QueueEntry>>(emptyList())
+    val queue: StateFlow<List<QueueEntry>> = _queue.asStateFlow()
+
+    private val _queueIndex = MutableStateFlow(0)
+    val queueIndex: StateFlow<Int> = _queueIndex.asStateFlow()
+
     private var controller: MediaController? = null
 
     private val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) = refresh(player)
+        override fun onEvents(player: Player, events: Player.Events) {
+            refresh(player)
+            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                refreshQueue(player)
+            }
+        }
     }
 
     init {
@@ -63,6 +82,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             controller = c
             c.addListener(listener)
             refresh(c)
+            refreshQueue(c)
         }, ContextCompat.getMainExecutor(app))
 
         viewModelScope.launch {
@@ -77,25 +97,62 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { _songs.value = SongRepository.loadSongs(getApplication()) }
     }
 
+    private fun Song.toMediaItem(): MediaItem =
+        MediaItem.Builder()
+            .setMediaId(id.toString())
+            .setUri(uri)
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle(title)
+                    .setArtist(artist)
+                    .setAlbumTitle(album)
+                    .setArtworkUri(artworkUri)
+                    .build()
+            ).build()
+
+    private fun toast(msg: String) =
+        Toast.makeText(getApplication<Application>(), msg, Toast.LENGTH_SHORT).show()
+
     /** Plays [index] of [list] (the list the user is currently looking at). */
     fun play(list: List<Song>, index: Int) {
         val c = controller ?: return
-        val items = list.map { s ->
-            MediaItem.Builder()
-                .setMediaId(s.id.toString())
-                .setUri(s.uri)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(s.title)
-                        .setArtist(s.artist)
-                        .setAlbumTitle(s.album)
-                        .setArtworkUri(s.artworkUri)
-                        .build()
-                ).build()
-        }
-        c.setMediaItems(items, index, 0L)
+        c.setMediaItems(list.map { it.toMediaItem() }, index, 0L)
         c.prepare()
         c.play()
+    }
+
+    fun playNext(song: Song) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) { play(listOf(song), 0); return }
+        c.addMediaItem(c.currentMediaItemIndex + 1, song.toMediaItem())
+        toast("Plays next")
+    }
+
+    fun addToQueue(song: Song) {
+        val c = controller ?: return
+        if (c.mediaItemCount == 0) { play(listOf(song), 0); return }
+        c.addMediaItem(song.toMediaItem())
+        toast("Added to queue")
+    }
+
+    fun jumpTo(index: Int) {
+        val c = controller ?: return
+        c.seekToDefaultPosition(index)
+        c.play()
+    }
+
+    fun moveQueueItem(from: Int, to: Int) {
+        val c = controller ?: return
+        if (to in 0 until c.mediaItemCount) c.moveMediaItem(from, to)
+    }
+
+    fun removeQueueItem(index: Int) { controller?.removeMediaItem(index) }
+
+    fun clearQueueExceptCurrent() {
+        val c = controller ?: return
+        val cur = c.currentMediaItemIndex
+        if (cur < c.mediaItemCount - 1) c.removeMediaItems(cur + 1, c.mediaItemCount)
+        if (cur > 0) c.removeMediaItems(0, cur)
     }
 
     fun toggleFavorite(id: Long) {
@@ -131,6 +188,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             positionMs = p.currentPosition,
             durationMs = p.duration.coerceAtLeast(0)
         )
+    }
+
+    private fun refreshQueue(p: Player) {
+        _queue.value = (0 until p.mediaItemCount).map { i ->
+            val m = p.getMediaItemAt(i)
+            QueueEntry(
+                mediaId = m.mediaId,
+                title = m.mediaMetadata.title?.toString().orEmpty(),
+                artist = m.mediaMetadata.artist?.toString().orEmpty(),
+                artwork = m.mediaMetadata.artworkUri
+            )
+        }
+        _queueIndex.value = p.currentMediaItemIndex
     }
 
     override fun onCleared() {
