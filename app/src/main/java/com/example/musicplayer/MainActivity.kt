@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 
@@ -700,7 +701,17 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
             Text(fmt(ui.durationMs), fontSize = 12.sp, color = Color.Gray)
         }
         Spacer(Modifier.height(16.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Filled.Shuffle, "Shuffle",
+                    tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else Color.Gray
+                )
+            }
             IconButton(onClick = { vm.previous() }, Modifier.size(56.dp)) {
                 Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp))
             }
@@ -714,6 +725,13 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
             }
             IconButton(onClick = { vm.next() }, Modifier.size(56.dp)) {
                 Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp))
+            }
+            IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(48.dp)) {
+                Icon(
+                    if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                    "Repeat",
+                    tint = if (ui.repeatMode == Player.REPEAT_MODE_OFF) Color.Gray else MaterialTheme.colorScheme.primary
+                )
             }
         }
     }

@@ -29,7 +29,9 @@ data class PlayerUi(
     val artwork: Uri? = null,
     val isPlaying: Boolean = false,
     val positionMs: Long = 0,
-    val durationMs: Long = 0
+    val durationMs: Long = 0,
+    val shuffle: Boolean = false,
+    val repeatMode: Int = Player.REPEAT_MODE_OFF
 )
 
 data class QueueEntry(
@@ -97,6 +99,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         future.addListener({
             val c = future.get()
             controller = c
+            c.shuffleModeEnabled = prefs.getBoolean("shuffle", false)
+            c.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
             c.addListener(listener)
             refresh(c)
             refreshQueue(c)
@@ -313,6 +317,32 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("softDark", value).apply()
     }
 
+    fun toggleShuffle() {
+        val c = controller ?: return
+        val on = !c.shuffleModeEnabled
+        c.shuffleModeEnabled = on
+        prefs.edit().putBoolean("shuffle", on).apply()
+        toast(if (on) "Shuffle on" else "Shuffle off")
+    }
+
+    fun cycleRepeat() {
+        val c = controller ?: return
+        val mode = when (c.repeatMode) {
+            Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+            Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_OFF
+        }
+        c.repeatMode = mode
+        prefs.edit().putInt("repeat", mode).apply()
+        toast(
+            when (mode) {
+                Player.REPEAT_MODE_ALL -> "Repeat all"
+                Player.REPEAT_MODE_ONE -> "Repeat one"
+                else -> "Repeat off"
+            }
+        )
+    }
+
     fun togglePlay() { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.seekToPreviousMediaItem() }
@@ -327,7 +357,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             artwork = p.mediaMetadata.artworkUri,
             isPlaying = p.isPlaying,
             positionMs = p.currentPosition,
-            durationMs = p.duration.coerceAtLeast(0)
+            durationMs = p.duration.coerceAtLeast(0),
+            shuffle = p.shuffleModeEnabled,
+            repeatMode = p.repeatMode
         )
     }
 
