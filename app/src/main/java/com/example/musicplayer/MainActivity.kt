@@ -950,11 +950,6 @@ private fun hm(ms: Long): String {
     return if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
 }
 
-private fun hm(ms: Long): String {
-    val s = ms / 1000
-    return if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
-}
-
 @Composable
 fun StatText(label: String, value: String, modifier: Modifier) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
