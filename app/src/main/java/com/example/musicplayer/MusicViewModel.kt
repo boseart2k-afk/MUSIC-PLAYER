@@ -14,6 +14,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -39,7 +40,9 @@ data class PlayerUi(
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val shuffle: Boolean = false,
-    val repeatMode: Int = Player.REPEAT_MODE_OFF
+    val repeatMode: Int = Player.REPEAT_MODE_OFF,
+    val speed: Float = 1f,
+    val pitch: Float = 1f
 )
 
 data class QueueEntry(
@@ -48,6 +51,8 @@ data class QueueEntry(
     val artist: String,
     val artwork: Uri?
 )
+
+data class HomeSection(val id: String, val visible: Boolean)
 
 data class Bookmark(val positionMs: Long, val label: String)
 
@@ -138,6 +143,19 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         app.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
     }
 
+    private val _light = MutableStateFlow(prefs.getBoolean("light", false))
+    val light: StateFlow<Boolean> = _light.asStateFlow()
+
+    private val defaultHome = listOf("stats", "shuffle", "recent", "added", "fav")
+    private val _homeLayout = MutableStateFlow(loadHome())
+    val homeLayout: StateFlow<List<HomeSection>> = _homeLayout.asStateFlow()
+
+    private val _abA = MutableStateFlow<Long?>(null)
+    val abA: StateFlow<Long?> = _abA.asStateFlow()
+    private val _abB = MutableStateFlow<Long?>(null)
+    val abB: StateFlow<Long?> = _abB.asStateFlow()
+    private var abJob: Job? = null
+
     private var restored = false
     private var controller: MediaController? = null
 
@@ -147,6 +165,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
                 refreshQueue(player)
             }
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) clearAb()
             if (events.containsAny(
                     Player.EVENT_IS_PLAYING_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -453,7 +472,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     root.put("bookmarks", bm)
                     root.put(
                         "settings",
-                        JSONObject().put("accent", _accent.value).put("softDark", _softDark.value)
+                        JSONObject().put("accent", _accent.value).put("softDark", _softDark.value).put("light", _light.value)
                             .put("excluded", JSONArray(_excluded.value.toList()))
                     )
                     val hist = JSONArray()
@@ -552,6 +571,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     root.optJSONObject("settings")?.let { st ->
                         if (st.has("accent")) setAccent(st.getInt("accent"))
                         if (st.has("softDark")) setSoftDark(st.getBoolean("softDark"))
+                        if (st.has("light")) setLight(st.getBoolean("light"))
                         st.optJSONArray("excluded")?.let { ex ->
                             val set = HashSet<String>(_excluded.value)
                             for (i in 0 until ex.length()) set += ex.getString(i)
@@ -751,6 +771,85 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    fun setLight(value: Boolean) {
+        _light.value = value
+        prefs.edit().putBoolean("light", value).apply()
+    }
+
+    // ---------- Home layout ----------
+    private fun loadHome(): List<HomeSection> {
+        val saved = (prefs.getString("home", "") ?: "").split(",").mapNotNull { part ->
+            val x = part.split(":")
+            if (x.size == 2 && x[0] in defaultHome) HomeSection(x[0], x[1] == "1") else null
+        }
+        val ids = saved.map { it.id }
+        return saved + defaultHome.filter { it !in ids }.map { HomeSection(it, true) }
+    }
+
+    private fun saveHome(list: List<HomeSection>) {
+        _homeLayout.value = list
+        prefs.edit().putString("home", list.joinToString(",") { "${it.id}:${if (it.visible) 1 else 0}" }).apply()
+    }
+
+    fun setHomeVisible(id: String, visible: Boolean) =
+        saveHome(_homeLayout.value.map { if (it.id == id) it.copy(visible = visible) else it })
+
+    fun moveHome(id: String, delta: Int) {
+        val l = _homeLayout.value.toMutableList()
+        val i = l.indexOfFirst { it.id == id }
+        val j = i + delta
+        if (i < 0 || j !in l.indices) return
+        l.add(j, l.removeAt(i))
+        saveHome(l)
+    }
+
+    // ---------- Speed / pitch ----------
+    fun setSpeedPitch(speed: Float, pitch: Float) {
+        controller?.playbackParameters = PlaybackParameters(speed, pitch)
+    }
+
+    // ---------- A-B repeat ----------
+    fun setAbA() {
+        val c = controller ?: return
+        val pos = c.currentPosition
+        _abA.value = pos
+        val b = _abB.value
+        if (b != null && b <= pos) _abB.value = null
+        restartAb()
+    }
+
+    fun setAbB() {
+        val c = controller ?: return
+        val a = _abA.value
+        if (a == null) { toast("Set point A first"); return }
+        val pos = c.currentPosition
+        if (pos <= a + 500) { toast("Point B must be after A"); return }
+        _abB.value = pos
+        restartAb()
+    }
+
+    fun clearAb() {
+        _abA.value = null
+        _abB.value = null
+        abJob?.cancel()
+        abJob = null
+    }
+
+    private fun restartAb() {
+        abJob?.cancel()
+        val a = _abA.value
+        val b = _abB.value
+        if (a == null || b == null) return
+        abJob = viewModelScope.launch {
+            while (true) {
+                val c = controller
+                if (c != null && c.isPlaying && c.currentPosition >= b) c.seekTo(a)
+                delay(100)
+            }
+        }
+        toast("A-B repeat on")
+    }
+
     fun togglePlay() { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.seekToPreviousMediaItem() }
@@ -767,7 +866,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             positionMs = p.currentPosition,
             durationMs = p.duration.coerceAtLeast(0),
             shuffle = p.shuffleModeEnabled,
-            repeatMode = p.repeatMode
+            repeatMode = p.repeatMode,
+            speed = p.playbackParameters.speed,
+            pitch = p.playbackParameters.pitch
         )
     }
 

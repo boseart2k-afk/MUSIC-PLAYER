@@ -24,9 +24,15 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true) // pause when headphones unplug
             .build()
         SleepTimer.player = player
+        AudioFx.init(this)
+        AudioFx.attach(player.audioSessionId)
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 SleepTimer.onTransition(reason)
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                AudioFx.attach(audioSessionId)
             }
         })
         session = MediaSession.Builder(this, player).build()
@@ -40,6 +46,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        AudioFx.release()
         SleepTimer.cancel()
         SleepTimer.player = null
         session?.run { player.release(); release() }

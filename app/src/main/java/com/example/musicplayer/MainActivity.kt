@@ -56,6 +56,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.media3.common.Player
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -67,17 +70,35 @@ class MainActivity : ComponentActivity() {
             val vm: MusicViewModel = viewModel()
             val accent by vm.accent.collectAsState()
             val soft by vm.softDark.collectAsState()
-            val bg = if (soft) Color(0xFF16161C) else Color.Black
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    primary = Color(accent),
-                    background = bg,
-                    surface = bg,
-                    surfaceVariant = if (soft) Color(0xFF22222A) else Color(0xFF121212),
-                    onBackground = Color.White,
-                    onSurface = Color.White
+            val light by vm.light.collectAsState()
+            val bg = when {
+                light -> Color(0xFFFAFAFC)
+                soft -> Color(0xFF16161C)
+                else -> Color.Black
+            }
+            val view = LocalView.current
+            SideEffect {
+                val w = (view.context as Activity).window
+                w.statusBarColor = bg.toArgb()
+                w.navigationBarColor = bg.toArgb()
+                val ic = WindowCompat.getInsetsController(w, view)
+                ic.isAppearanceLightStatusBars = light
+                ic.isAppearanceLightNavigationBars = light
+            }
+            val scheme = if (light) {
+                lightColorScheme(
+                    primary = Color(accent), background = bg, surface = bg,
+                    surfaceVariant = Color(0xFFECECF1),
+                    onBackground = Color(0xFF111114), onSurface = Color(0xFF111114)
                 )
-            ) {
+            } else {
+                darkColorScheme(
+                    primary = Color(accent), background = bg, surface = bg,
+                    surfaceVariant = if (soft) Color(0xFF22222A) else Color(0xFF121212),
+                    onBackground = Color.White, onSurface = Color.White
+                )
+            }
+            MaterialTheme(colorScheme = scheme) {
                 Surface(Modifier.fillMaxSize(), color = bg) { App(vm) }
             }
         }
@@ -124,6 +145,7 @@ fun App(vm: MusicViewModel) {
     var tab by remember { mutableIntStateOf(1) }
     var showNow by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showEq by remember { mutableStateOf(false) }
     var pickSong by remember { mutableStateOf<Song?>(null) }
     var showStats by remember { mutableStateOf(false) }
     var showDupes by remember { mutableStateOf(false) }
@@ -133,6 +155,11 @@ fun App(vm: MusicViewModel) {
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
 
+    if (showEq) {
+        BackHandler { showEq = false }
+        EqualizerScreen { showEq = false }
+        return
+    }
     if (showQueue) {
         BackHandler { showQueue = false }
         QueueScreen(vm) { showQueue = false }
@@ -160,7 +187,7 @@ fun App(vm: MusicViewModel) {
     }
     if (showNow) {
         BackHandler { showNow = false }
-        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true })
+        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true }, onEq = { showEq = true })
         return
     }
 
@@ -797,9 +824,19 @@ fun SongCarousel(list: List<Song>, vm: MusicViewModel, onOpen: () -> Unit) {
     }
 }
 
+private fun homeLabel(id: String) = when (id) {
+    "stats" -> "Library stats"
+    "shuffle" -> "Shuffle all button"
+    "recent" -> "Recently played"
+    "added" -> "Recently added"
+    "fav" -> "Favorites"
+    else -> id
+}
+
 @Composable
 fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onStats: () -> Unit, onOpen: () -> Unit) {
     val recentIds by vm.recent.collectAsState()
+    val layout by vm.homeLayout.collectAsState()
     val byId = remember(songs) { songs.associateBy { it.id } }
     val recent = recentIds.mapNotNull { byId[it] }
     val added = remember(songs) { songs.sortedByDescending { it.dateAdded }.take(15) }
@@ -822,75 +859,46 @@ fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onStats: 
                 IconButton(onClick = onStats) { Icon(Icons.Filled.BarChart, "Statistics") }
             }
         }
-        item {
-            Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatBox("Songs", songs.size, Modifier.weight(1f))
-                StatBox("Albums", songs.map { it.albumId }.distinct().size, Modifier.weight(1f))
-                StatBox("Favorites", favSongs.size, Modifier.weight(1f))
+        layout.filter { it.visible }.forEach { sec ->
+            when (sec.id) {
+                "stats" -> {
+                    item {
+                        Row(Modifier.padding(horizontal = 20.dp, vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            StatBox("Songs", songs.size, Modifier.weight(1f))
+                            StatBox("Albums", songs.map { it.albumId }.distinct().size, Modifier.weight(1f))
+                            StatBox("Favorites", favSongs.size, Modifier.weight(1f))
+                        }
+                    }
+                }
+                "shuffle" -> {
+                    item {
+                        Button(onClick = { vm.play(songs.shuffled(), 0); onOpen() }, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)) {
+                            Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Shuffle all")
+                        }
+                    }
+                }
+                "recent" -> {
+                    if (recent.isNotEmpty()) {
+                        item { Text("Recently played", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+                        item { SongCarousel(recent, vm, onOpen) }
+                    }
+                }
+                "added" -> {
+                    item { Text("Recently added", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+                    item { SongCarousel(added, vm, onOpen) }
+                }
+                "fav" -> {
+                    if (favSongs.isNotEmpty()) {
+                        item { Text("Favorites", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
+                        item { SongCarousel(favSongs, vm, onOpen) }
+                    }
+                }
+                else -> {}
             }
-        }
-        item {
-            Button(onClick = { vm.play(songs.shuffled(), 0); onOpen() }, modifier = Modifier.padding(horizontal = 20.dp)) {
-                Icon(Icons.Filled.Shuffle, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Shuffle all")
-            }
-        }
-        if (recent.isNotEmpty()) {
-            item { Text("Recently played", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
-            item { SongCarousel(recent, vm, onOpen) }
-        }
-        item { Text("Recently added", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
-        item { SongCarousel(added, vm, onOpen) }
-        if (favSongs.isNotEmpty()) {
-            item { Text("Favorites", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 10.dp)) }
-            item { SongCarousel(favSongs, vm, onOpen) }
         }
     }
-}
-
-@Composable
-fun SleepTimerDialog(onDismiss: () -> Unit) {
-    val ctx = LocalContext.current
-    val left by SleepTimer.leftMs.collectAsState()
-    val eos by SleepTimer.endOfSong.collectAsState()
-    val active = left > 0 || eos
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Sleep timer") },
-        text = {
-            Column {
-                if (left > 0) Text("Music stops in ${fmt(left)}", color = MaterialTheme.colorScheme.primary)
-                if (eos) Text("Music stops after this song", color = MaterialTheme.colorScheme.primary)
-                listOf(15, 30, 45, 60).forEach { m ->
-                    Text(
-                        "$m minutes",
-                        modifier = Modifier.fillMaxWidth()
-                            .clickable {
-                                SleepTimer.start(m)
-                                Toast.makeText(ctx, "Sleep timer: $m min", Toast.LENGTH_SHORT).show()
-                                onDismiss()
-                            }
-                            .padding(vertical = 12.dp)
-                    )
-                }
-                Text(
-                    "End of this song",
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable {
-                            SleepTimer.stopAfterCurrentSong()
-                            Toast.makeText(ctx, "Will stop after this song", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }
-                        .padding(vertical = 12.dp)
-                )
-            }
-        },
-        confirmButton = {
-            if (active) TextButton(onClick = { SleepTimer.cancel(); onDismiss() }) { Text("Turn off") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
 }
 
 private fun hm(ms: Long): String {
@@ -1289,11 +1297,136 @@ fun DuplicatesScreen(vm: MusicViewModel, onBack: () -> Unit) {
     }
 }
 
+private fun hzLabel(hz: Int) = if (hz >= 1000) "%.1f kHz".format(hz / 1000f) else "$hz Hz"
+
+@Composable
+fun SpeedDialog(vm: MusicViewModel, onDismiss: () -> Unit) {
+    val ui by vm.ui.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Speed & pitch") },
+        text = {
+            Column {
+                Text("Speed  ${"%.2f".format(ui.speed)}x")
+                Slider(
+                    value = ui.speed, onValueChange = { vm.setSpeedPitch(it, ui.pitch) },
+                    valueRange = 0.5f..2f, steps = 14
+                )
+                Text("Pitch  ${"%.2f".format(ui.pitch)}")
+                Slider(
+                    value = ui.pitch, onValueChange = { vm.setSpeedPitch(ui.speed, it) },
+                    valueRange = 0.5f..2f, steps = 14
+                )
+                Text("Normal music playback is 1.00 speed and 1.00 pitch.", fontSize = 12.sp, color = Color.Gray)
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = { vm.setSpeedPitch(1f, 1f) }) { Text("Reset") } }
+    )
+}
+
+@Composable
+fun AbDialog(vm: MusicViewModel, onDismiss: () -> Unit) {
+    val a by vm.abA.collectAsState()
+    val b by vm.abB.collectAsState()
+    val ui by vm.ui.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("A-B repeat") },
+        text = {
+            Column {
+                Text("Now: ${fmt(ui.positionMs)}", color = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.height(8.dp))
+                Text("A: ${a?.let { fmt(it) } ?: "not set"}      B: ${b?.let { fmt(it) } ?: "not set"}")
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.setAbA() }) { Text("Set A") }
+                    Button(onClick = { vm.setAbB() }) { Text("Set B") }
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Play the song, tap Set A at the start of the part you like, then Set B at the end. " +
+                        "That part repeats until you clear it or change the song.",
+                    fontSize = 12.sp, color = Color.Gray
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Done") } },
+        dismissButton = { TextButton(onClick = { vm.clearAb() }) { Text("Clear") } }
+    )
+}
+
+@Composable
+fun EqualizerScreen(onBack: () -> Unit) {
+    val available by AudioFx.available.collectAsState()
+    val enabled by AudioFx.enabled.collectAsState()
+    val levels by AudioFx.levels.collectAsState()
+    val info by AudioFx.info.collectAsState()
+    val bass by AudioFx.bassStrength.collectAsState()
+    val bassOk by AudioFx.bassSupported.collectAsState()
+    val inf = info
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
+            Text("Equalizer", fontSize = 28.sp, modifier = Modifier.weight(1f))
+            Switch(checked = enabled, onCheckedChange = { AudioFx.setEnabled(it) }, enabled = available)
+        }
+        if (!available || inf == null) {
+            Text(
+                "The equalizer is not available right now. Start playing a song and open this screen again. " +
+                    "Some devices do not support it.",
+                color = Color.Gray, modifier = Modifier.padding(20.dp)
+            )
+        } else {
+            Text("Presets", fontSize = 16.sp, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 6.dp))
+            Row(
+                Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AssistChip(onClick = { AudioFx.flat(); AudioFx.setEnabled(true) }, label = { Text("Flat") })
+                inf.presets.forEachIndexed { i, name ->
+                    AssistChip(onClick = { AudioFx.usePreset(i); AudioFx.setEnabled(true) }, label = { Text(name) })
+                }
+            }
+            Text("Bands", fontSize = 16.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 4.dp))
+            inf.freqsHz.forEachIndexed { i, hz ->
+                val level = levels.getOrElse(i) { 0 }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(hzLabel(hz), fontSize = 13.sp, modifier = Modifier.width(64.dp))
+                    Slider(
+                        value = level.toFloat(),
+                        onValueChange = { AudioFx.setBand(i, it.toInt()); if (!enabled) AudioFx.setEnabled(true) },
+                        valueRange = inf.minLevel.toFloat()..inf.maxLevel.toFloat(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("%+.0f dB".format(level / 100f), fontSize = 12.sp, color = Color.Gray, modifier = Modifier.width(52.dp))
+                }
+            }
+            if (bassOk) {
+                Text("Bass boost", fontSize = 16.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp))
+                Slider(
+                    value = bass.toFloat(),
+                    onValueChange = { AudioFx.setBass(it.toInt()); if (!enabled) AudioFx.setEnabled(true) },
+                    valueRange = 0f..1000f,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                )
+            }
+            Text(
+                "Effects depend on your phone and audio output. Settings are saved on this device.",
+                fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(20.dp)
+            )
+        }
+    }
+}
+
 @Composable
 fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit, onFolders: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
     var showBackup by remember { mutableStateOf(false) }
+    var showHome by remember { mutableStateOf(false) }
+    val light by vm.light.collectAsState()
+    val layout by vm.homeLayout.collectAsState()
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportBackup(uri)
     }
@@ -1330,6 +1463,29 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             confirmButton = { TextButton(onClick = { showBackup = false }) { Text("Close") } }
         )
     }
+    if (showHome) {
+        AlertDialog(
+            onDismissRequest = { showHome = false },
+            title = { Text("Customize Home") },
+            text = {
+                Column {
+                    layout.forEach { sec ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(homeLabel(sec.id), modifier = Modifier.weight(1f), fontSize = 14.sp)
+                            IconButton(onClick = { vm.moveHome(sec.id, -1) }, Modifier.size(36.dp)) {
+                                Icon(Icons.Filled.KeyboardArrowUp, "Move up", tint = Color.Gray)
+                            }
+                            IconButton(onClick = { vm.moveHome(sec.id, 1) }, Modifier.size(36.dp)) {
+                                Icon(Icons.Filled.KeyboardArrowDown, "Move down", tint = Color.Gray)
+                            }
+                            Switch(checked = sec.visible, onCheckedChange = { vm.setHomeVisible(sec.id, it) })
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHome = false }) { Text("Done") } }
+        )
+    }
     val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Accent colour", fontSize = 16.sp)
@@ -1337,16 +1493,18 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             colors.forEach { c ->
                 Box(
                     Modifier.size(40.dp).clip(CircleShape).background(Color(c))
-                        .then(if (c == accent) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
+                        .then(if (c == accent) Modifier.border(3.dp, MaterialTheme.colorScheme.onBackground, CircleShape) else Modifier)
                         .clickable { vm.setAccent(c) }
                 )
             }
         }
         Text("Background", fontSize = 16.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !soft, onClick = { vm.setSoftDark(false) }, label = { Text("AMOLED Black") })
-            FilterChip(selected = soft, onClick = { vm.setSoftDark(true) }, label = { Text("Soft Dark") })
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !light && !soft, onClick = { vm.setLight(false); vm.setSoftDark(false) }, label = { Text("AMOLED Black") })
+            FilterChip(selected = !light && soft, onClick = { vm.setLight(false); vm.setSoftDark(true) }, label = { Text("Soft Dark") })
+            FilterChip(selected = light, onClick = { vm.setLight(true) }, label = { Text("Light") })
         }
+        ToolRow(Icons.Filled.Dashboard, "Customize Home", "Show, hide and reorder Home sections", { showHome = true })
         Text("Library tools", fontSize = 16.sp)
         ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
         ToolRow(Icons.Filled.PieChart, "Storage analyzer", "See how much space your music uses", onStorage)
@@ -1389,7 +1547,7 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
+fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val favs by vm.favorites.collectAsState()
     val songId = ui.mediaId.toLongOrNull()
@@ -1400,9 +1558,14 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
     val sleepEos by SleepTimer.endOfSong.collectAsState()
     val sleepOn = sleepLeft > 0 || sleepEos
     if (showSleep) SleepTimerDialog { showSleep = false }
+    var showSpeed by remember { mutableStateOf(false) }
+    var showAb by remember { mutableStateOf(false) }
+    val abA by vm.abA.collectAsState()
+    if (showSpeed) SpeedDialog(vm) { showSpeed = false }
+    if (showAb) AbDialog(vm) { showAb = false }
     if (showBm) BookmarkDialog(vm, songId) { showBm = false }
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1472,6 +1635,15 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit) {
                     tint = if (ui.repeatMode == Player.REPEAT_MODE_OFF) Color.Gray else MaterialTheme.colorScheme.primary
                 )
             }
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+            AssistChip(
+                onClick = { showSpeed = true },
+                label = { Text(if (ui.speed != 1f || ui.pitch != 1f) "%.2fx".format(ui.speed) else "Speed") }
+            )
+            AssistChip(onClick = { showAb = true }, label = { Text(if (abA != null) "A-B on" else "A-B repeat") })
+            AssistChip(onClick = onEq, label = { Text("Equalizer") })
         }
     }
 }
