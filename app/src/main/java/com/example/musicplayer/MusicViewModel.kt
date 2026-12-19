@@ -3,7 +3,11 @@ package com.example.musicplayer
 import android.app.Application
 import android.content.ComponentName
 import android.content.Context
+import android.database.ContentObserver
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -20,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -117,6 +122,22 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     val scanProgress: StateFlow<Pair<Int, Int>> = _scanProgress.asStateFlow()
     private var scanJob: Job? = null
 
+    private var loadedOnce = false
+    private var refreshJob: Job? = null
+    private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            refreshJob?.cancel()
+            refreshJob = viewModelScope.launch {
+                delay(2000)
+                if (loadedOnce) loadSongs()
+            }
+        }
+    }
+
+    init {
+        app.contentResolver.registerContentObserver(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, true, observer)
+    }
+
     private var restored = false
     private var controller: MediaController? = null
 
@@ -167,7 +188,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadSongs() {
         viewModelScope.launch {
-            rawSongs = SongRepository.loadSongs(getApplication())
+            rawSongs = try {
+                SongRepository.loadSongs(getApplication())
+            } catch (e: SecurityException) {
+                emptyList()
+            }
+            loadedOnce = true
             applyExclusions()
             tryRestore()
         }
@@ -251,6 +277,33 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun removeFromPlaylist(name: String, songId: Long) {
         val cur = _playlists.value[name] ?: return
         updatePlaylists(_playlists.value + (name to cur.filter { it != songId }))
+    }
+
+    fun renamePlaylist(old: String, new: String): Boolean {
+        val n = new.trim()
+        if (n.isEmpty() || n == "Favorites" || (n != old && _playlists.value.containsKey(n))) return false
+        val m = LinkedHashMap<String, List<Long>>()
+        _playlists.value.forEach { (k, v) -> m[if (k == old) n else k] = v }
+        updatePlaylists(m)
+        return true
+    }
+
+    fun duplicatePlaylist(name: String) {
+        val ids = _playlists.value[name] ?: return
+        var n = "$name (copy)"
+        var i = 2
+        while (_playlists.value.containsKey(n)) { n = "$name (copy $i)"; i++ }
+        updatePlaylists(_playlists.value + (n to ids))
+        toast("Duplicated as $n")
+    }
+
+    fun movePlaylistItem(name: String, songId: Long, delta: Int) {
+        val list = (_playlists.value[name] ?: return).toMutableList()
+        val from = list.indexOf(songId)
+        val to = from + delta
+        if (from < 0 || to !in list.indices) return
+        list.add(to, list.removeAt(from))
+        updatePlaylists(_playlists.value + (name to list))
     }
 
     fun saveQueueAsPlaylist(name: String): Boolean {
@@ -349,6 +402,170 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
         c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
         c.prepare()
+    }
+
+    // ---------- Backup / restore ----------
+    private fun songKey(s: Song) = norm(s.title) + "|" + norm(s.artist)
+
+    private fun idArr(ids: Collection<Long>): JSONArray {
+        val byId = rawSongs.associateBy { it.id }
+        val arr = JSONArray()
+        ids.forEach { id ->
+            val s = byId[id]
+            arr.put(JSONObject().put("id", id).put("t", s?.title ?: "").put("a", s?.artist ?: ""))
+        }
+        return arr
+    }
+
+    private fun resolveId(o: JSONObject, byId: Map<Long, Song>, byKey: Map<String, Song>): Long? {
+        val id = o.optLong("id", -1)
+        val t = o.optString("t", "")
+        val a = o.optString("a", "")
+        val s = byId[id]
+        if (s != null && (t.isEmpty() || norm(s.title) == norm(t))) return s.id
+        if (t.isNotEmpty()) byKey[norm(t) + "|" + norm(a)]?.let { return it.id }
+        return null
+    }
+
+    fun exportBackup(uri: Uri) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    val root = JSONObject()
+                    root.put("app", "musicplayer")
+                    root.put("version", 1)
+                    root.put("created", System.currentTimeMillis())
+                    root.put("favorites", idArr(_favorites.value))
+                    val pl = JSONObject()
+                    _playlists.value.forEach { (n, ids) -> pl.put(n, idArr(ids)) }
+                    root.put("playlists", pl)
+                    val bm = JSONArray()
+                    val byId = rawSongs.associateBy { it.id }
+                    _bookmarks.value.forEach { (id, list) ->
+                        val s = byId[id]
+                        list.forEach { b ->
+                            bm.put(
+                                JSONObject().put("id", id).put("t", s?.title ?: "").put("a", s?.artist ?: "")
+                                    .put("p", b.positionMs).put("l", b.label)
+                            )
+                        }
+                    }
+                    root.put("bookmarks", bm)
+                    root.put(
+                        "settings",
+                        JSONObject().put("accent", _accent.value).put("softDark", _softDark.value)
+                            .put("excluded", JSONArray(_excluded.value.toList()))
+                    )
+                    val hist = JSONArray()
+                    _history.value.forEach { e ->
+                        hist.put(
+                            JSONObject().put("i", e.songId).put("t", e.title).put("a", e.artist)
+                                .put("w", e.time).put("m", e.listenedMs)
+                        )
+                    }
+                    root.put("history", hist)
+                    val out = getApplication<Application>().contentResolver.openOutputStream(uri)
+                    if (out == null) false else {
+                        out.use { it.write(root.toString(2).toByteArray(Charsets.UTF_8)) }
+                        true
+                    }
+                } catch (e: Exception) { false }
+            }
+            toast(if (ok) "Backup saved" else "Backup failed")
+        }
+    }
+
+    /** Merges a backup into the current data. Nothing is deleted. */
+    fun importBackup(uri: Uri) {
+        viewModelScope.launch {
+            val msg = withContext(Dispatchers.IO) {
+                try {
+                    val text = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ?: return@withContext "Could not read the file"
+                    val root = JSONObject(text)
+                    if (root.optString("app") != "musicplayer") return@withContext "This is not a Music Player backup"
+                    val byId = rawSongs.associateBy { it.id }
+                    val byKey = rawSongs.associateBy { songKey(it) }
+                    var skipped = 0
+
+                    val favs = _favorites.value.toMutableSet()
+                    var favAdded = 0
+                    root.optJSONArray("favorites")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val id = resolveId(arr.getJSONObject(i), byId, byKey)
+                            if (id == null) skipped++ else if (favs.add(id)) favAdded++
+                        }
+                    }
+
+                    val pls = LinkedHashMap<String, List<Long>>(_playlists.value)
+                    var plCount = 0
+                    root.optJSONObject("playlists")?.let { o ->
+                        val keys = o.keys()
+                        while (keys.hasNext()) {
+                            val name = keys.next()
+                            val arr = o.getJSONArray(name)
+                            val ids = ArrayList<Long>()
+                            for (i in 0 until arr.length()) {
+                                val id = resolveId(arr.getJSONObject(i), byId, byKey)
+                                if (id == null) skipped++ else ids += id
+                            }
+                            pls[name] = ((pls[name] ?: emptyList()) + ids).distinct()
+                            plCount++
+                        }
+                    }
+
+                    val bms = LinkedHashMap<Long, List<Bookmark>>(_bookmarks.value)
+                    var bmAdded = 0
+                    root.optJSONArray("bookmarks")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            val id = resolveId(o, byId, byKey)
+                            if (id == null) { skipped++; continue }
+                            val b = Bookmark(o.getLong("p"), o.getString("l"))
+                            val cur = bms[id] ?: emptyList()
+                            if (cur.none { it.positionMs == b.positionMs && it.label == b.label }) {
+                                bms[id] = (cur + b).sortedBy { it.positionMs }
+                                bmAdded++
+                            }
+                        }
+                    }
+
+                    val hist = _history.value.toMutableList()
+                    val known = hist.map { it.time }.toHashSet()
+                    root.optJSONArray("history")?.let { arr ->
+                        for (i in 0 until arr.length()) {
+                            val o = arr.getJSONObject(i)
+                            val w = o.getLong("w")
+                            if (known.add(w)) {
+                                hist += PlayEvent(o.getLong("i"), o.getString("t"), o.getString("a"), w, o.getLong("m"))
+                            }
+                        }
+                    }
+
+                    _favorites.value = favs
+                    prefs.edit().putStringSet("favs", favs.map { it.toString() }.toSet()).apply()
+                    updatePlaylists(pls)
+                    updateBookmarks(bms)
+                    _history.value = hist.sortedBy { it.time }.takeLast(3000)
+                    persistHistory()
+                    root.optJSONObject("settings")?.let { st ->
+                        if (st.has("accent")) setAccent(st.getInt("accent"))
+                        if (st.has("softDark")) setSoftDark(st.getBoolean("softDark"))
+                        st.optJSONArray("excluded")?.let { ex ->
+                            val set = HashSet<String>(_excluded.value)
+                            for (i in 0 until ex.length()) set += ex.getString(i)
+                            _excluded.value = set
+                            prefs.edit().putStringSet("excluded", set).apply()
+                            applyExclusions()
+                        }
+                    }
+                    "Restored: $plCount playlists, $favAdded favorites, $bmAdded bookmarks" +
+                        if (skipped > 0) " ($skipped songs not found on this phone)" else ""
+                } catch (e: Exception) { "Backup file is damaged or unreadable" }
+            }
+            toast(msg)
+        }
     }
 
     // ---------- Folder exclusion (hides songs in this app only, never touches the files) ----------
@@ -568,6 +785,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        getApplication<Application>().contentResolver.unregisterContentObserver(observer)
         controller?.release()
         super.onCleared()
     }

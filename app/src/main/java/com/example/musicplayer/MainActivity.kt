@@ -209,13 +209,14 @@ fun SongsScreen(
     var onlyFav by rememberSaveable { mutableStateOf(false) }
     val shown = songs.filter { s ->
         (!onlyFav || s.id in favs) &&
-            (query.isBlank() || s.title.contains(query, true) || s.artist.contains(query, true))
+            (query.isBlank() || s.title.contains(query, true) || s.artist.contains(query, true) ||
+                s.album.contains(query, true) || s.genre.contains(query, true))
     }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search songs or artists") },
+            placeholder = { Text("Search songs, artists, albums, genres") },
             leadingIcon = { Icon(Icons.Filled.Search, null) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -252,7 +253,8 @@ fun SongsScreen(
 fun SongRow(
     song: Song, isFav: Boolean, onClick: () -> Unit, onFav: () -> Unit,
     onPlayNext: () -> Unit, onAddQueue: () -> Unit,
-    onAddToPlaylist: () -> Unit, onRemove: (() -> Unit)? = null
+    onAddToPlaylist: () -> Unit, onRemove: (() -> Unit)? = null,
+    extra: List<Pair<String, () -> Unit>> = emptyList()
 ) {
     var menu by remember { mutableStateOf(false) }
     Row(
@@ -283,6 +285,9 @@ fun SongRow(
                 DropdownMenuItem(text = { Text("Add to playlist") }, onClick = { menu = false; onAddToPlaylist() })
                 if (onRemove != null) {
                     DropdownMenuItem(text = { Text("Remove from playlist") }, onClick = { menu = false; onRemove() })
+                }
+                extra.forEach { (label, action) ->
+                    DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; action() })
                 }
             }
         }
@@ -453,6 +458,27 @@ fun NameDialog(title: String, confirm: String = "Create", onDismiss: () -> Unit,
 }
 
 @Composable
+fun RenameDialog(current: String, onDismiss: () -> Unit, onConfirm: (String) -> Boolean) {
+    var name by remember { mutableStateOf(current) }
+    var error by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename playlist") },
+        text = {
+            OutlinedTextField(
+                value = name, onValueChange = { name = it; error = false },
+                singleLine = true, isError = error,
+                supportingText = { if (error) Text("Name empty or already used") }
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { if (onConfirm(name.trim())) onDismiss() else error = true }) { Text("Rename") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+}
+
+@Composable
 fun PlaylistPickerDialog(vm: MusicViewModel, song: Song, onDismiss: () -> Unit) {
     val playlists by vm.playlists.collectAsState()
     var creating by remember { mutableStateOf(false) }
@@ -560,6 +586,8 @@ fun PlaylistsScreen(
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var plMenu by remember { mutableStateOf(false) }
     val byId = remember(songs) { songs.associateBy { it.id } }
 
     if (creating) NameDialog("New playlist", "Create", { creating = false }) { vm.createPlaylist(it) }
@@ -575,6 +603,14 @@ fun PlaylistsScreen(
         )
     }
 
+    renaming?.let { old ->
+        RenameDialog(old, { renaming = null }) { new ->
+            val ok = vm.renamePlaylist(old, new)
+            if (ok && open == old) open = new.trim()
+            ok
+        }
+    }
+
     val current = open
     if (current != null) {
         val list = if (current == "Favorites") songs.filter { it.id in favs }
@@ -585,6 +621,16 @@ fun PlaylistsScreen(
                 IconButton(onClick = { open = null }) { Icon(Icons.Filled.ArrowBack, "Back") }
                 Text(current, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (list.isNotEmpty()) Button(onClick = { vm.play(list, 0); onOpen() }) { Text("Play all") }
+                if (current != "Favorites") {
+                    Box {
+                        IconButton(onClick = { plMenu = true }) { Icon(Icons.Filled.MoreVert, "Playlist options") }
+                        DropdownMenu(expanded = plMenu, onDismissRequest = { plMenu = false }) {
+                            DropdownMenuItem(text = { Text("Rename") }, onClick = { plMenu = false; renaming = current })
+                            DropdownMenuItem(text = { Text("Duplicate") }, onClick = { plMenu = false; vm.duplicatePlaylist(current) })
+                            DropdownMenuItem(text = { Text("Delete") }, onClick = { plMenu = false; deleting = current })
+                        }
+                    }
+                }
             }
             if (list.isEmpty()) {
                 Center(if (current == "Favorites") "Tap the heart on a song to add it here" else "Empty. Use the ⋯ menu on a song and choose Add to playlist")
@@ -598,7 +644,11 @@ fun PlaylistsScreen(
                             onPlayNext = { vm.playNext(s) },
                             onAddQueue = { vm.addToQueue(s) },
                             onAddToPlaylist = { onAddToPlaylist(s) },
-                            onRemove = if (current == "Favorites") null else ({ vm.removeFromPlaylist(current, s.id) })
+                            onRemove = if (current == "Favorites") null else ({ vm.removeFromPlaylist(current, s.id) }),
+                            extra = if (current == "Favorites") emptyList() else listOf(
+                                "Move up" to { vm.movePlaylistItem(current, s.id, -1) },
+                                "Move down" to { vm.movePlaylistItem(current, s.id, 1) }
+                            )
                         )
                     }
                 }
@@ -643,13 +693,15 @@ fun PlaylistsScreen(
 data class Group(val key: String, val title: String, val subtitle: String, val artwork: Any?, val songs: List<Song>)
 
 private fun buildGroups(songs: List<Song>, mode: Int): List<Group> {
-    val raw: List<Group> = if (mode == 0) {
-        songs.groupBy { it.albumId }.map { (id, l) ->
+    val raw: List<Group> = when (mode) {
+        0 -> songs.groupBy { it.albumId }.map { (id, l) ->
             Group("a$id", l.first().album, "${l.first().artist} \u00B7 ${l.size} songs", l.first().artworkUri, l)
         }
-    } else {
-        songs.groupBy { it.artist }.map { (name, l) ->
+        1 -> songs.groupBy { it.artist }.map { (name, l) ->
             Group("r$name", name, "${l.size} songs", l.first().artworkUri, l)
+        }
+        else -> songs.groupBy { it.genre.ifBlank { "Unknown genre" } }.map { (name, l) ->
+            Group("g$name", name, "${l.size} songs", l.first().artworkUri, l)
         }
     }
     return raw.sortedBy { it.title.lowercase() }
@@ -700,6 +752,7 @@ fun GroupsScreen(
             Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = mode == 0, onClick = { mode = 0 }, label = { Text("Albums") })
                 FilterChip(selected = mode == 1, onClick = { mode = 1 }, label = { Text("Artists") })
+                FilterChip(selected = mode == 2, onClick = { mode = 2 }, label = { Text("Genres") })
             }
             LazyVerticalGrid(
                 columns = GridCells.Fixed(2),
@@ -1240,6 +1293,43 @@ fun DuplicatesScreen(vm: MusicViewModel, onBack: () -> Unit) {
 fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit, onFolders: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
+    var showBackup by remember { mutableStateOf(false) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) vm.exportBackup(uri)
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.importBackup(uri)
+    }
+    if (showBackup) {
+        AlertDialog(
+            onDismissRequest = { showBackup = false },
+            title = { Text("Backup & restore") },
+            text = {
+                Column {
+                    Text(
+                        "A backup file keeps your playlists, favorites, bookmarks, statistics and settings. " +
+                            "Restoring merges the file into this app and deletes nothing.",
+                        fontSize = 13.sp, color = Color.Gray
+                    )
+                    Text(
+                        "Create backup", color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            showBackup = false
+                            exportLauncher.launch("music-player-backup.json")
+                        }.padding(top = 18.dp, bottom = 12.dp)
+                    )
+                    Text(
+                        "Restore from backup", color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth().clickable {
+                            showBackup = false
+                            importLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                        }.padding(vertical = 12.dp)
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showBackup = false }) { Text("Close") } }
+        )
+    }
     val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Accent colour", fontSize = 16.sp)
@@ -1261,6 +1351,7 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
         ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
         ToolRow(Icons.Filled.PieChart, "Storage analyzer", "See how much space your music uses", onStorage)
         ToolRow(Icons.Filled.Folder, "Folder exclusion", "Hide folders like WhatsApp Audio or Ringtones", onFolders)
+        ToolRow(Icons.Filled.Backup, "Backup & restore", "Save or restore playlists, favorites and settings", { showBackup = true })
     }
 }
 

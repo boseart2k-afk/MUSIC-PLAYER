@@ -14,7 +14,8 @@ data class Song(
     val dateAdded: Long = 0,
     val size: Long = 0,
     val fileName: String = "",
-    val path: String = ""
+    val path: String = "",
+    val genre: String = ""
 ) {
     val dir: String get() = path.substringBeforeLast('/', "")
     val ext: String get() = fileName.substringAfterLast('.', "").lowercase()

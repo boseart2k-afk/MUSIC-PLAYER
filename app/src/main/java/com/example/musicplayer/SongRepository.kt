@@ -7,8 +7,36 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 object SongRepository {
+    private fun loadGenres(context: Context): Map<Long, String> {
+        val out = HashMap<Long, String>()
+        try {
+            context.contentResolver.query(
+                MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Audio.Genres._ID, MediaStore.Audio.Genres.NAME),
+                null, null, null
+            )?.use { g ->
+                val idCol = g.getColumnIndexOrThrow(MediaStore.Audio.Genres._ID)
+                val nameCol = g.getColumnIndexOrThrow(MediaStore.Audio.Genres.NAME)
+                while (g.moveToNext()) {
+                    val gid = g.getLong(idCol)
+                    val name = g.getString(nameCol)?.trim().orEmpty()
+                    if (name.isEmpty() || name.startsWith("(")) continue
+                    val uri = MediaStore.Audio.Genres.Members.getContentUri("external", gid)
+                    context.contentResolver.query(
+                        uri, arrayOf(MediaStore.Audio.Genres.Members.AUDIO_ID), null, null, null
+                    )?.use { m ->
+                        val aCol = m.getColumnIndexOrThrow(MediaStore.Audio.Genres.Members.AUDIO_ID)
+                        while (m.moveToNext()) out[m.getLong(aCol)] = name
+                    }
+                }
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
     suspend fun loadSongs(context: Context): List<Song> = withContext(Dispatchers.IO) {
         val songs = mutableListOf<Song>()
+        val genres = loadGenres(context)
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val projection = arrayOf(
             MediaStore.Audio.Media._ID,
@@ -52,7 +80,8 @@ object SongRepository {
                     dateAdded = c.getLong(added),
                     size = c.getLong(size),
                     fileName = c.getString(name) ?: "",
-                    path = c.getString(data) ?: ""
+                    path = c.getString(data) ?: "",
+                    genre = genres[sid] ?: ""
                 )
             }
         }
