@@ -128,6 +128,7 @@ fun App(vm: MusicViewModel) {
     var showStats by remember { mutableStateOf(false) }
     var showDupes by remember { mutableStateOf(false) }
     var showStorage by remember { mutableStateOf(false) }
+    var showFolders by remember { mutableStateOf(false) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
@@ -140,6 +141,11 @@ fun App(vm: MusicViewModel) {
     if (showDupes) {
         BackHandler { showDupes = false }
         DuplicatesScreen(vm) { showDupes = false }
+        return
+    }
+    if (showFolders) {
+        BackHandler { showFolders = false }
+        FoldersScreen(vm) { showFolders = false }
         return
     }
     if (showStorage) {
@@ -187,7 +193,7 @@ fun App(vm: MusicViewModel) {
                 1 -> SongsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 2 -> GroupsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 3 -> PlaylistsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
-                4 -> SettingsScreen(vm, { showDupes = true }, { showStorage = true })
+                4 -> SettingsScreen(vm, { showDupes = true }, { showStorage = true }, { showFolders = true })
                 else -> Center("${tabs[tab].first} - coming soon")
             }
         }
@@ -974,6 +980,58 @@ fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
     }
 }
 
+@Composable
+fun FoldersScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val folders by vm.folders.collectAsState()
+    val excluded by vm.excluded.collectAsState()
+    var withSub by rememberSaveable { mutableStateOf(true) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
+            Text("Folder exclusion", fontSize = 28.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = { vm.loadSongs() }) { Icon(Icons.Filled.Refresh, "Rescan library") }
+        }
+        Text(
+            "Turn a folder off to hide its songs in this app. Your files are never deleted or moved.",
+            fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp)
+        )
+        Row(
+            Modifier.fillMaxWidth().clickable { withSub = !withSub }.padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(checked = withSub, onCheckedChange = { withSub = it })
+            Text("Apply to subfolders too")
+        }
+        Text(
+            "${folders.count { it.path !in excluded }} of ${folders.size} folders shown",
+            fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
+        )
+        if (folders.isEmpty()) {
+            Center("No music folders found")
+        } else {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
+                items(folders.size) { i ->
+                    val f = folders[i]
+                    val on = f.path !in excluded
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Filled.Folder, null, tint = if (on) MaterialTheme.colorScheme.primary else Color.Gray)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                f.path.removePrefix("/storage/emulated/0/").ifBlank { "/" },
+                                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                color = if (on) Color.Unspecified else Color.Gray
+                            )
+                            Text("${f.count} songs \u00B7 ${fmtSize(f.size)}", fontSize = 12.sp, color = Color.Gray)
+                        }
+                        Switch(checked = on, onCheckedChange = { vm.setFolderExcluded(f.path, !it, withSub) })
+                    }
+                }
+            }
+        }
+    }
+}
+
 fun fmtSize(b: Long): String = when {
     b >= 1_000_000_000L -> "%.2f GB".format(b / 1e9)
     b >= 1_000_000L -> "%.1f MB".format(b / 1e6)
@@ -1179,7 +1237,7 @@ fun DuplicatesScreen(vm: MusicViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit) {
+fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit, onFolders: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
     val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
@@ -1202,6 +1260,7 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
         Text("Library tools", fontSize = 16.sp)
         ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
         ToolRow(Icons.Filled.PieChart, "Storage analyzer", "See how much space your music uses", onStorage)
+        ToolRow(Icons.Filled.Folder, "Folder exclusion", "Hide folders like WhatsApp Audio or Ringtones", onFolders)
     }
 }
 

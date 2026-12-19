@@ -46,6 +46,8 @@ data class QueueEntry(
 
 data class Bookmark(val positionMs: Long, val label: String)
 
+data class FolderInfo(val path: String, val count: Int, val size: Long)
+
 data class DupGroup(val songs: List<Song>, val exact: Boolean)
 
 data class PlayEvent(
@@ -61,6 +63,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _songs = MutableStateFlow<List<Song>>(emptyList())
     val songs: StateFlow<List<Song>> = _songs.asStateFlow()
+
+    private var rawSongs: List<Song> = emptyList()
+
+    private val _excluded = MutableStateFlow<Set<String>>(prefs.getStringSet("excluded", emptySet())?.toSet() ?: emptySet())
+    val excluded: StateFlow<Set<String>> = _excluded.asStateFlow()
+
+    private val _folders = MutableStateFlow<List<FolderInfo>>(emptyList())
+    val folders: StateFlow<List<FolderInfo>> = _folders.asStateFlow()
 
     private val _ui = MutableStateFlow(PlayerUi())
     val ui: StateFlow<PlayerUi> = _ui.asStateFlow()
@@ -157,7 +167,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadSongs() {
         viewModelScope.launch {
-            _songs.value = SongRepository.loadSongs(getApplication())
+            rawSongs = SongRepository.loadSongs(getApplication())
+            applyExclusions()
             tryRestore()
         }
     }
@@ -338,6 +349,26 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
         c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
         c.prepare()
+    }
+
+    // ---------- Folder exclusion (hides songs in this app only, never touches the files) ----------
+    private fun applyExclusions() {
+        val ex = _excluded.value
+        _songs.value = rawSongs.filter { it.dir !in ex }
+        _folders.value = rawSongs.groupBy { it.dir }
+            .map { (d, l) -> FolderInfo(d, l.size, l.sumOf { it.size }) }
+            .sortedBy { it.path.lowercase() }
+    }
+
+    fun setFolderExcluded(path: String, exclude: Boolean, withSubfolders: Boolean) {
+        val targets = if (withSubfolders) {
+            _folders.value.map { it.path }.filter { it == path || it.startsWith("$path/") }
+        } else listOf(path)
+        val set = _excluded.value.toMutableSet()
+        if (exclude) set.addAll(targets) else set.removeAll(targets.toSet())
+        _excluded.value = set
+        prefs.edit().putStringSet("excluded", set).apply()
+        applyExclusions()
     }
 
     // ---------- Duplicate finder ----------

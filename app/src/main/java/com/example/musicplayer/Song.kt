@@ -16,6 +16,7 @@ data class Song(
     val fileName: String = "",
     val path: String = ""
 ) {
+    val dir: String get() = path.substringBeforeLast('/', "")
     val ext: String get() = fileName.substringAfterLast('.', "").lowercase()
     val folder: String get() = path.substringBeforeLast('/', "").removePrefix("/storage/emulated/0/")
 
