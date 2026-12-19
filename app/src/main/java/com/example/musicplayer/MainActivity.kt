@@ -901,6 +901,55 @@ fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onStats: 
     }
 }
 
+@Composable
+fun SleepTimerDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    val left by SleepTimer.leftMs.collectAsState()
+    val eos by SleepTimer.endOfSong.collectAsState()
+    val active = left > 0 || eos
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Sleep timer") },
+        text = {
+            Column {
+                if (left > 0) Text("Music stops in ${fmt(left)}", color = MaterialTheme.colorScheme.primary)
+                if (eos) Text("Music stops after this song", color = MaterialTheme.colorScheme.primary)
+                listOf(15, 30, 45, 60).forEach { m ->
+                    Text(
+                        "$m minutes",
+                        modifier = Modifier.fillMaxWidth()
+                            .clickable {
+                                SleepTimer.start(m)
+                                Toast.makeText(ctx, "Sleep timer: $m min", Toast.LENGTH_SHORT).show()
+                                onDismiss()
+                            }
+                            .padding(vertical = 12.dp)
+                    )
+                }
+                Text(
+                    "End of this song",
+                    modifier = Modifier.fillMaxWidth()
+                        .clickable {
+                            SleepTimer.stopAfterCurrentSong()
+                            Toast.makeText(ctx, "Will stop after this song", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                        }
+                        .padding(vertical = 12.dp)
+                )
+            }
+        },
+        confirmButton = {
+            if (active) TextButton(onClick = { SleepTimer.cancel(); onDismiss() }) { Text("Turn off") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+private fun hm(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
+}
+
 private fun hm(ms: Long): String {
     val s = ms / 1000
     return if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
