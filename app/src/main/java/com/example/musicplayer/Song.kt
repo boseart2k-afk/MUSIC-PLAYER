@@ -11,8 +11,14 @@ data class Song(
     val albumId: Long,
     val durationMs: Long,
     val uri: Uri,
-    val dateAdded: Long = 0
+    val dateAdded: Long = 0,
+    val size: Long = 0,
+    val fileName: String = "",
+    val path: String = ""
 ) {
+    val ext: String get() = fileName.substringAfterLast('.', "").lowercase()
+    val folder: String get() = path.substringBeforeLast('/', "").removePrefix("/storage/emulated/0/")
+
     val artworkUri: Uri
         get() = ContentUris.withAppendedId(
             Uri.parse("content://media/external/audio/albumart"), albumId

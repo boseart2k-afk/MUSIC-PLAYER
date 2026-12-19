@@ -1,6 +1,9 @@
 package com.example.musicplayer
 
 import android.Manifest
+import android.app.Activity
+import android.provider.MediaStore
+import androidx.activity.result.IntentSenderRequest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
@@ -123,6 +126,8 @@ fun App(vm: MusicViewModel) {
     var showQueue by remember { mutableStateOf(false) }
     var pickSong by remember { mutableStateOf<Song?>(null) }
     var showStats by remember { mutableStateOf(false) }
+    var showDupes by remember { mutableStateOf(false) }
+    var showStorage by remember { mutableStateOf(false) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
@@ -130,6 +135,16 @@ fun App(vm: MusicViewModel) {
     if (showQueue) {
         BackHandler { showQueue = false }
         QueueScreen(vm) { showQueue = false }
+        return
+    }
+    if (showDupes) {
+        BackHandler { showDupes = false }
+        DuplicatesScreen(vm) { showDupes = false }
+        return
+    }
+    if (showStorage) {
+        BackHandler { showStorage = false }
+        StorageScreen(songs) { showStorage = false }
         return
     }
     if (showStats) {
@@ -172,7 +187,7 @@ fun App(vm: MusicViewModel) {
                 1 -> SongsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 2 -> GroupsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 3 -> PlaylistsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
-                4 -> SettingsScreen(vm)
+                4 -> SettingsScreen(vm, { showDupes = true }, { showStorage = true })
                 else -> Center("${tabs[tab].first} - coming soon")
             }
         }
@@ -959,12 +974,216 @@ fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
     }
 }
 
+fun fmtSize(b: Long): String = when {
+    b >= 1_000_000_000L -> "%.2f GB".format(b / 1e9)
+    b >= 1_000_000L -> "%.1f MB".format(b / 1e6)
+    else -> "${b / 1000} KB"
+}
+
 @Composable
-fun SettingsScreen(vm: MusicViewModel) {
+fun ToolRow(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick).padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, fontSize = 16.sp)
+            Text(subtitle, fontSize = 12.sp, color = Color.Gray)
+        }
+        Icon(Icons.Filled.KeyboardArrowRight, null, tint = Color.Gray)
+    }
+}
+
+@Composable
+fun BarRow(label: String, value: Long, total: Long) {
+    val frac = if (total > 0) (value.toFloat() / total).coerceIn(0.01f, 1f) else 0.01f
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+        Row {
+            Text(label, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${fmtSize(value)} \u00B7 ${if (total > 0) (value * 100 / total) else 0}%", fontSize = 12.sp, color = Color.Gray)
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+            Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+        }
+    }
+}
+
+@Composable
+fun StorageScreen(songs: List<Song>, onBack: () -> Unit) {
+    val total = songs.sumOf { it.size }
+    val byExt = songs.groupBy { it.ext.ifBlank { "other" } }
+        .map { it.key to it.value.sumOf { s -> s.size } }.sortedByDescending { it.second }
+    val byFolder = songs.groupBy { it.folder.ifBlank { "Unknown folder" } }
+        .map { it.key to it.value.sumOf { s -> s.size } }.sortedByDescending { it.second }.take(8)
+    val largest = songs.sortedByDescending { it.size }.take(10)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
+            Text("Storage analyzer", fontSize = 28.sp, modifier = Modifier.weight(1f))
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatText("Music size", fmtSize(total), Modifier.weight(1f))
+                    StatText("Audio files", "${songs.size}", Modifier.weight(1f))
+                }
+                Text(
+                    "Only music files indexed by Android are counted. This is not a full phone cleaner.",
+                    fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp)
+                )
+            }
+            item { Text("By format", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 6.dp)) }
+            items(byExt.size) { i -> BarRow(byExt[i].first.uppercase(), byExt[i].second, total) }
+            item { Text("By folder", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 6.dp)) }
+            items(byFolder.size) { i -> BarRow(byFolder[i].first, byFolder[i].second, total) }
+            item { Text("Largest files", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp, bottom = 6.dp)) }
+            items(largest.size) { i ->
+                val s = largest[i]
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(s.folder, fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(fmtSize(s.size), fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun DuplicatesScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val groups by vm.dupes.collectAsState()
+    val progress by vm.scanProgress.collectAsState()
+    val songs by vm.songs.collectAsState()
+    var selected by remember { mutableStateOf(setOf<Long>()) }
+    var confirm by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            selected = emptySet()
+            vm.loadSongs()
+        }
+    }
+    LaunchedEffect(songs) { vm.scanDuplicates() }
+
+    val all = groups?.flatMap { it.songs } ?: emptyList()
+    val picked = all.filter { it.id in selected }
+
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Delete ${picked.size} files?") },
+            text = {
+                Text(
+                    "${fmtSize(picked.sumOf { it.size })} will be freed. These files are deleted from your phone. " +
+                        "Android will ask you to confirm. This cannot be undone."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = false
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        val pi = MediaStore.createDeleteRequest(ctx.contentResolver, picked.map { it.uri })
+                        launcher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
+                    } else {
+                        Toast.makeText(ctx, "On Android 10 or older, delete these files from your file manager.", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
+            Text("Duplicate finder", fontSize = 28.sp, modifier = Modifier.weight(1f))
+        }
+        val g = groups
+        if (g == null) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator()
+                Spacer(Modifier.height(16.dp))
+                Text(
+                    if (progress.second > 0) "Comparing files ${progress.first}/${progress.second}" else "Scanning your library...",
+                    color = Color.Gray
+                )
+            }
+        } else if (g.isEmpty()) {
+            Center("No duplicates found")
+        } else {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
+                item {
+                    Text(
+                        "Nothing is selected or deleted automatically. Pick the files you want to remove.",
+                        fontSize = 13.sp, color = Color.Gray, modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (g.any { it.exact }) {
+                            AssistChip(
+                                onClick = { selected = g.filter { it.exact }.flatMap { it.songs.drop(1) }.map { it.id }.toSet() },
+                                label = { Text("Select extra copies") }
+                            )
+                        }
+                        if (selected.isNotEmpty()) AssistChip(onClick = { selected = emptySet() }, label = { Text("Clear selection") })
+                    }
+                }
+                items(g.size) { gi ->
+                    val grp = g[gi]
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                            .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp)
+                    ) {
+                        Text(
+                            if (grp.exact) "Identical files" else "Possible duplicates",
+                            fontSize = 12.sp,
+                            color = if (grp.exact) MaterialTheme.colorScheme.primary else Color.Gray
+                        )
+                        Text(grp.songs.first().title, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        grp.songs.forEach { s ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable {
+                                    selected = if (s.id in selected) selected - s.id else selected + s.id
+                                },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = s.id in selected,
+                                    onCheckedChange = { selected = if (it) selected + s.id else selected - s.id }
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.fileName.ifBlank { s.title }, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${s.folder} \u00B7 ${fmtSize(s.size)} \u00B7 ${fmt(s.durationMs)}",
+                                        fontSize = 12.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (picked.isNotEmpty()) {
+                Button(
+                    onClick = { confirm = true },
+                    modifier = Modifier.fillMaxWidth().padding(16.dp)
+                ) { Text("Delete selected (${picked.size}) \u00B7 ${fmtSize(picked.sumOf { it.size })}") }
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
     val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
-    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Text("Accent colour", fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             colors.forEach { c ->
@@ -980,6 +1199,9 @@ fun SettingsScreen(vm: MusicViewModel) {
             FilterChip(selected = !soft, onClick = { vm.setSoftDark(false) }, label = { Text("AMOLED Black") })
             FilterChip(selected = soft, onClick = { vm.setSoftDark(true) }, label = { Text("Soft Dark") })
         }
+        Text("Library tools", fontSize = 16.sp)
+        ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
+        ToolRow(Icons.Filled.PieChart, "Storage analyzer", "See how much space your music uses", onStorage)
     }
 }
 

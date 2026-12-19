@@ -13,11 +13,14 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -42,6 +45,8 @@ data class QueueEntry(
 )
 
 data class Bookmark(val positionMs: Long, val label: String)
+
+data class DupGroup(val songs: List<Song>, val exact: Boolean)
 
 data class PlayEvent(
     val songId: Long,
@@ -95,6 +100,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private var counted = false
     private var historyDirty = false
     private var tick = 0
+
+    private val _dupes = MutableStateFlow<List<DupGroup>?>(null)
+    val dupes: StateFlow<List<DupGroup>?> = _dupes.asStateFlow()
+    private val _scanProgress = MutableStateFlow(0 to 0)
+    val scanProgress: StateFlow<Pair<Int, Int>> = _scanProgress.asStateFlow()
+    private var scanJob: Job? = null
 
     private var restored = false
     private var controller: MediaController? = null
@@ -327,6 +338,59 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
         c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
         c.prepare()
+    }
+
+    // ---------- Duplicate finder ----------
+    private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
+
+    private fun sha256(uri: Uri): String? = try {
+        val md = MessageDigest.getInstance("SHA-256")
+        getApplication<Application>().contentResolver.openInputStream(uri)?.use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        md.digest().joinToString("") { "%02x".format(it) }
+    } catch (e: Exception) { null }
+
+    /** Never deletes anything. Finds identical files (same size + same SHA-256) and likely duplicates (same title, artist, similar length). */
+    fun scanDuplicates() {
+        scanJob?.cancel()
+        _dupes.value = null
+        scanJob = viewModelScope.launch(Dispatchers.IO) {
+            val all = _songs.value
+            val sameSize = all.filter { it.size > 0 }.groupBy { it.size }.values.filter { it.size > 1 }
+            val total = sameSize.sumOf { it.size }
+            var done = 0
+            _scanProgress.value = 0 to total
+            val result = ArrayList<DupGroup>()
+            val exactIds = HashSet<Long>()
+            for (g in sameSize) {
+                val byHash = HashMap<String, MutableList<Song>>()
+                for (s in g) {
+                    sha256(s.uri)?.let { byHash.getOrPut(it) { mutableListOf() }.add(s) }
+                    done++
+                    _scanProgress.value = done to total
+                }
+                for (same in byHash.values) {
+                    if (same.size > 1) {
+                        result += DupGroup(same, true)
+                        same.forEach { exactIds += it.id }
+                    }
+                }
+            }
+            val rest = all.filter { it.id !in exactIds }
+            rest.groupBy { norm(it.title) + "|" + norm(it.artist) }
+                .filter { !it.key.startsWith("|") && it.value.size > 1 }
+                .values.forEach { g ->
+                    val d = g.map { it.durationMs }
+                    if (d.max() - d.min() <= 2000) result += DupGroup(g, false)
+                }
+            _dupes.value = result.sortedWith(compareByDescending<DupGroup> { it.exact }.thenByDescending { it.songs.first().size })
+        }
     }
 
     // ---------- Statistics ----------
