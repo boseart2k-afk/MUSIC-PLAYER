@@ -31,7 +31,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -102,9 +105,9 @@ fun App(vm: MusicViewModel) {
         ) {
             Icon(Icons.Filled.MusicNote, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(64.dp))
             Spacer(Modifier.height(16.dp))
-            Text("Music access venum", fontSize = 22.sp)
+            Text("Music access needed", fontSize = 22.sp)
             Spacer(Modifier.height(8.dp))
-            Text("Unga phone la irukkura songs ah scan panna mattum use pannuvom. Internet use illa.")
+            Text("We only use this permission to find the music stored on your phone. No internet is used.")
             Spacer(Modifier.height(24.dp))
             Button(onClick = {
                 val p = mutableListOf(audioPermission())
@@ -119,6 +122,7 @@ fun App(vm: MusicViewModel) {
     var showNow by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var pickSong by remember { mutableStateOf<Song?>(null) }
+    var showStats by remember { mutableStateOf(false) }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
@@ -126,6 +130,11 @@ fun App(vm: MusicViewModel) {
     if (showQueue) {
         BackHandler { showQueue = false }
         QueueScreen(vm) { showQueue = false }
+        return
+    }
+    if (showStats) {
+        BackHandler { showStats = false }
+        StatsScreen(songs, vm) { showStats = false }
         return
     }
     if (showNow) {
@@ -159,7 +168,7 @@ fun App(vm: MusicViewModel) {
     ) { pad ->
         Box(Modifier.padding(pad).fillMaxSize()) {
             when (tab) {
-                0 -> HomeScreen(songs, favs, vm) { showNow = true }
+                0 -> HomeScreen(songs, favs, vm, { showStats = true }) { showNow = true }
                 1 -> SongsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 2 -> GroupsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
                 3 -> PlaylistsScreen(songs, favs, vm, { pickSong = it }) { showNow = true }
@@ -199,7 +208,7 @@ fun SongsScreen(
             )
         }
         if (shown.isEmpty()) {
-            Center(if (onlyFav) "Favorites onnum illa. Song la heart tap pannunga" else "Songs onnum kedaikala")
+            Center(if (onlyFav) "No favorites yet. Tap the heart on a song." else "No songs found")
         } else {
             LazyColumn(Modifier.fillMaxSize()) {
                 itemsIndexed(shown, key = { _, s -> s.id }) { i, s ->
@@ -557,7 +566,7 @@ fun PlaylistsScreen(
                 if (list.isNotEmpty()) Button(onClick = { vm.play(list, 0); onOpen() }) { Text("Play all") }
             }
             if (list.isEmpty()) {
-                Center(if (current == "Favorites") "Songs la heart tap pannunga" else "Empty. Song ⋯ menu la Add to playlist")
+                Center(if (current == "Favorites") "Tap the heart on a song to add it here" else "Empty. Use the ⋯ menu on a song and choose Add to playlist")
             } else {
                 LazyColumn(Modifier.fillMaxSize()) {
                     itemsIndexed(list, key = { i, s -> "${s.id}#$i" }) { i, s ->
@@ -589,7 +598,7 @@ fun PlaylistsScreen(
             }
             item { Text("Bookmarks", fontSize = 20.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 4.dp)) }
             if (flat.isEmpty()) {
-                item { Text("Now Playing la bookmark icon tap panni oru moment save pannunga", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp)) }
+                item { Text("Tap the bookmark icon in Now Playing to save a moment", color = Color.Gray, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 20.dp)) }
             }
             items(flat.size) { idx ->
                 val (s, b) = flat[idx]
@@ -635,7 +644,7 @@ fun GroupsScreen(
     val groups = remember(songs, mode) { buildGroups(songs, mode) }
     val opened = groups.firstOrNull { it.key == openKey }
 
-    if (songs.isEmpty()) { Center("Songs onnum kedaikala"); return }
+    if (songs.isEmpty()) { Center("No songs found"); return }
 
     if (opened != null) {
         val list = opened.songs
@@ -715,7 +724,7 @@ fun SongCarousel(list: List<Song>, vm: MusicViewModel, onOpen: () -> Unit) {
 }
 
 @Composable
-fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: () -> Unit) {
+fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onStats: () -> Unit, onOpen: () -> Unit) {
     val recentIds by vm.recent.collectAsState()
     val byId = remember(songs) { songs.associateBy { it.id } }
     val recent = recentIds.mapNotNull { byId[it] }
@@ -727,13 +736,16 @@ fun HomeScreen(songs: List<Song>, favs: Set<Long>, vm: MusicViewModel, onOpen: (
         hour < 17 -> "Good afternoon"
         else -> "Good evening"
     }
-    if (songs.isEmpty()) { Center("Songs onnum kedaikala"); return }
+    if (songs.isEmpty()) { Center("No songs found"); return }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 16.dp)) {
         item {
-            Column(Modifier.padding(start = 20.dp, top = 16.dp)) {
-                Text(greeting, fontSize = 32.sp)
-                Text("Your offline collection", fontSize = 13.sp, color = Color.Gray)
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(greeting, fontSize = 32.sp)
+                    Text("Your offline collection", fontSize = 13.sp, color = Color.Gray)
+                }
+                IconButton(onClick = onStats) { Icon(Icons.Filled.BarChart, "Statistics") }
             }
         }
         item {
@@ -805,6 +817,146 @@ fun SleepTimerDialog(onDismiss: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
+}
+
+private fun hm(ms: Long): String {
+    val s = ms / 1000
+    return if (s >= 3600) "${s / 3600}h ${(s % 3600) / 60}m" else "${s / 60}m ${s % 60}s"
+}
+
+@Composable
+fun StatText(label: String, value: String, modifier: Modifier) {
+    Column(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(14.dp)) {
+        Text(value, fontSize = 22.sp)
+        Text(label, fontSize = 12.sp, color = Color.Gray)
+    }
+}
+
+@Composable
+fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
+    val history by vm.history.collectAsState()
+    var range by rememberSaveable { mutableIntStateOf(7) }
+    var confirmClear by remember { mutableStateOf(false) }
+    val byId = remember(songs) { songs.associateBy { it.id } }
+
+    val since = if (range == 0) 0L else System.currentTimeMillis() - range * 86_400_000L
+    val plays = history.filter { it.time >= since }
+    val totalMs = plays.sumOf { it.listenedMs }
+    val topSongs = plays.groupBy { it.songId }.entries.sortedByDescending { it.value.size }.take(5)
+    val topArtists = plays.groupBy { it.artist }.entries.sortedByDescending { it.value.size }.take(5)
+
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    }
+    val dayStart = cal.timeInMillis
+    val dayFmt = SimpleDateFormat("EEE", Locale.getDefault())
+    val timeFmt = SimpleDateFormat("d MMM, h:mm a", Locale.getDefault())
+    val days = (6 downTo 0).map { i ->
+        val st = dayStart - i * 86_400_000L
+        val mins = history.filter { it.time >= st && it.time < st + 86_400_000L }.sumOf { it.listenedMs } / 60000f
+        dayFmt.format(Date(st)) to mins
+    }
+    val maxMins = maxOf(1f, days.maxOf { it.second })
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear listening history?") },
+            text = { Text("Your statistics will be reset. Your songs are not affected.") },
+            confirmButton = { TextButton(onClick = { vm.clearHistory(); confirmClear = false }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "Back") }
+            Text("Statistics", fontSize = 28.sp, modifier = Modifier.weight(1f))
+        }
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+            item {
+                Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = range == 7, onClick = { range = 7 }, label = { Text("7 days") })
+                    FilterChip(selected = range == 30, onClick = { range = 30 }, label = { Text("30 days") })
+                    FilterChip(selected = range == 0, onClick = { range = 0 }, label = { Text("All time") })
+                }
+            }
+            item {
+                Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    StatText("Listening time", hm(totalMs), Modifier.weight(1f))
+                    StatText("Plays", "${plays.size}", Modifier.weight(1f))
+                }
+            }
+            item {
+                Text("Last 7 days", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 20.dp))
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp).height(130.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    days.forEach { (label, mins) ->
+                        Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.Bottom, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(
+                                Modifier.fillMaxWidth().height(maxOf(3.dp, (90f * mins / maxMins).dp))
+                                    .clip(RoundedCornerShape(6.dp)).background(MaterialTheme.colorScheme.primary)
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(label, fontSize = 11.sp, color = Color.Gray, maxLines = 1)
+                        }
+                    }
+                }
+                Text("Minutes listened per day", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(start = 20.dp))
+            }
+            if (plays.isEmpty()) {
+                item {
+                    Text(
+                        "Nothing here yet. A play is counted after 10 seconds of listening.",
+                        color = Color.Gray, modifier = Modifier.padding(20.dp)
+                    )
+                }
+            } else {
+                item { Text("Top songs", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)) }
+                items(topSongs.size) { i ->
+                    val e = topSongs[i]
+                    val song = byId[e.key]
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Art(song?.artworkUri, Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(song?.title ?: e.value.first().title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(song?.artist ?: e.value.first().artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1)
+                        }
+                        Text("${e.value.size} plays", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                item { Text("Top artists", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)) }
+                items(topArtists.size) { i ->
+                    val e = topArtists[i]
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(e.key.ifBlank { "Unknown artist" }, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${e.value.size} plays", fontSize = 13.sp, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                item { Text("History", fontSize = 18.sp, modifier = Modifier.padding(start = 20.dp, top = 24.dp, bottom = 8.dp)) }
+                val recentPlays = plays.takeLast(10).reversed()
+                items(recentPlays.size) { i ->
+                    val e = recentPlays[i]
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(e.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(e.artist, fontSize = 12.sp, color = Color.Gray, maxLines = 1)
+                        }
+                        Text(timeFmt.format(Date(e.time)), fontSize = 12.sp, color = Color.Gray)
+                    }
+                }
+                item {
+                    TextButton(onClick = { confirmClear = true }, modifier = Modifier.padding(start = 12.dp, top = 12.dp)) {
+                        Text("Clear history")
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

@@ -43,6 +43,14 @@ data class QueueEntry(
 
 data class Bookmark(val positionMs: Long, val label: String)
 
+data class PlayEvent(
+    val songId: Long,
+    val title: String,
+    val artist: String,
+    val time: Long,
+    val listenedMs: Long
+)
+
 class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = app.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -80,6 +88,14 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     )
     val recent: StateFlow<List<Long>> = _recent.asStateFlow()
 
+    private val _history = MutableStateFlow(loadHistory())
+    val history: StateFlow<List<PlayEvent>> = _history.asStateFlow()
+    private var trackId = ""
+    private var accMs = 0L
+    private var counted = false
+    private var historyDirty = false
+    private var tick = 0
+
     private var restored = false
     private var controller: MediaController? = null
 
@@ -100,6 +116,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             ) {
                 player.currentMediaItem?.mediaId?.toLongOrNull()?.let { addRecent(it) }
             }
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) persistHistory()
         }
     }
 
@@ -119,7 +136,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
 
         viewModelScope.launch {
             while (true) {
-                controller?.let { if (it.isPlaying) refresh(it) }
+                controller?.let { if (it.isPlaying) { refresh(it); trackListening(it, 500L) } }
+                tick++
+                if (historyDirty && tick % 10 == 0) persistHistory()
                 delay(500)
             }
         }
@@ -308,6 +327,66 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         val idx = prefs.getInt("qindex", 0).coerceIn(0, list.size - 1)
         c.setMediaItems(list.map { it.toMediaItem() }, idx, prefs.getLong("qpos", 0L))
         c.prepare()
+    }
+
+    // ---------- Statistics ----------
+    /** A play is counted after 10 seconds of real listening, so accidental taps do not inflate stats. */
+    private fun trackListening(c: Player, dt: Long) {
+        val id = c.currentMediaItem?.mediaId ?: return
+        if (id != trackId) { trackId = id; accMs = 0; counted = false }
+        accMs += dt
+        if (!counted) {
+            if (accMs >= 10_000) {
+                counted = true
+                val sid = id.toLongOrNull() ?: return
+                val ev = PlayEvent(
+                    sid,
+                    c.mediaMetadata.title?.toString().orEmpty(),
+                    c.mediaMetadata.artist?.toString().orEmpty(),
+                    System.currentTimeMillis(),
+                    accMs
+                )
+                _history.value = (_history.value + ev).takeLast(3000)
+                historyDirty = true
+            }
+        } else if (_history.value.isNotEmpty()) {
+            val list = _history.value.toMutableList()
+            list[list.lastIndex] = list.last().copy(listenedMs = list.last().listenedMs + dt)
+            _history.value = list
+            historyDirty = true
+        }
+    }
+
+    private fun persistHistory() {
+        historyDirty = false
+        val arr = JSONArray()
+        _history.value.forEach { e ->
+            arr.put(
+                JSONObject().put("i", e.songId).put("t", e.title).put("a", e.artist)
+                    .put("w", e.time).put("m", e.listenedMs)
+            )
+        }
+        prefs.edit().putString("history", arr.toString()).apply()
+    }
+
+    private fun loadHistory(): List<PlayEvent> {
+        val out = ArrayList<PlayEvent>()
+        try {
+            val arr = JSONArray(prefs.getString("history", "[]") ?: "[]")
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out += PlayEvent(o.getLong("i"), o.getString("t"), o.getString("a"), o.getLong("w"), o.getLong("m"))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    fun clearHistory() {
+        _history.value = emptyList()
+        accMs = 0
+        counted = false
+        historyDirty = false
+        prefs.edit().remove("history").apply()
     }
 
     private fun addRecent(id: Long) {
