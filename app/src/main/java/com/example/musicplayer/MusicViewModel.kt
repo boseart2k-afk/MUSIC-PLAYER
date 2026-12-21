@@ -52,6 +52,8 @@ data class QueueEntry(
     val artwork: Uri?
 )
 
+data class LyricsState(val songId: Long, val lyrics: Lyrics?)
+
 data class HomeSection(val id: String, val visible: Boolean)
 
 data class Bookmark(val positionMs: Long, val label: String)
@@ -155,6 +157,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _abB = MutableStateFlow<Long?>(null)
     val abB: StateFlow<Long?> = _abB.asStateFlow()
     private var abJob: Job? = null
+
+    private val _lyrics = MutableStateFlow<LyricsState?>(null)
+    val lyrics: StateFlow<LyricsState?> = _lyrics.asStateFlow()
+
+    private val _vinyl = MutableStateFlow(prefs.getBoolean("vinyl", false))
+    val vinyl: StateFlow<Boolean> = _vinyl.asStateFlow()
 
     private var restored = false
     private var controller: MediaController? = null
@@ -848,6 +856,48 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         toast("A-B repeat on")
+    }
+
+    fun setVinyl(value: Boolean) {
+        _vinyl.value = value
+        prefs.edit().putBoolean("vinyl", value).apply()
+    }
+
+    // ---------- Lyrics ----------
+    fun loadLyrics() {
+        val id = controller?.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        val song = rawSongs.firstOrNull { it.id == id }
+        viewModelScope.launch {
+            val l = withContext(Dispatchers.IO) {
+                if (song == null) null else LyricsLoader.load(getApplication(), song)
+            }
+            _lyrics.value = LyricsState(id, l)
+        }
+    }
+
+    fun attachLyrics(uri: Uri) {
+        val id = controller?.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    val text = getApplication<Application>().contentResolver.openInputStream(uri)
+                        ?.use { it.readBytes().toString(Charsets.UTF_8) }
+                        ?: return@withContext false
+                    if (LyricsLoader.parse(text) == null) return@withContext false
+                    LyricsLoader.save(getApplication(), id, text)
+                    true
+                } catch (e: Exception) { false }
+            }
+            toast(if (ok) "Lyrics added" else "That file has no readable lyrics")
+            if (ok) loadLyrics()
+        }
+    }
+
+    fun removeLyrics() {
+        val id = controller?.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+        LyricsLoader.delete(getApplication(), id)
+        toast("Saved lyrics removed")
+        loadLyrics()
     }
 
     fun togglePlay() { controller?.let { if (it.isPlaying) it.pause() else it.play() } }

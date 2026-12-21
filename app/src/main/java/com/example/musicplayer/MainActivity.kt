@@ -57,6 +57,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
 import androidx.media3.common.Player
@@ -146,6 +152,7 @@ fun App(vm: MusicViewModel) {
     var showNow by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
+    var showLyrics by remember { mutableStateOf(false) }
     var pickSong by remember { mutableStateOf<Song?>(null) }
     var showStats by remember { mutableStateOf(false) }
     var showDupes by remember { mutableStateOf(false) }
@@ -155,6 +162,11 @@ fun App(vm: MusicViewModel) {
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
 
+    if (showLyrics) {
+        BackHandler { showLyrics = false }
+        LyricsScreen(vm) { showLyrics = false }
+        return
+    }
     if (showEq) {
         BackHandler { showEq = false }
         EqualizerScreen { showEq = false }
@@ -187,7 +199,7 @@ fun App(vm: MusicViewModel) {
     }
     if (showNow) {
         BackHandler { showNow = false }
-        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true }, onEq = { showEq = true })
+        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true }, onEq = { showEq = true }, onLyrics = { showLyrics = true })
         return
     }
 
@@ -963,6 +975,9 @@ fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
     val history by vm.history.collectAsState()
     var range by rememberSaveable { mutableIntStateOf(7) }
     var confirmClear by remember { mutableStateOf(false) }
+    var card by remember { mutableStateOf<Bitmap?>(null) }
+    val ctx = LocalContext.current
+    val accentArgb = MaterialTheme.colorScheme.primary.toArgb()
     val byId = remember(songs) { songs.associateBy { it.id } }
 
     val since = if (range == 0) 0L else System.currentTimeMillis() - range * 86_400_000L
@@ -983,6 +998,38 @@ fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
         dayFmt.format(Date(st)) to mins
     }
     val maxMins = maxOf(1f, days.maxOf { it.second })
+
+    val tz = java.util.TimeZone.getDefault()
+    val dayIdx = { t: Long -> (t + tz.getOffset(t)) / 86_400_000L }
+    val daySet = history.map { dayIdx(it.time) }.toSortedSet()
+    val todayIdx = dayIdx(System.currentTimeMillis())
+    var streakCur = 0
+    var dd = if (todayIdx in daySet) todayIdx else todayIdx - 1
+    while (dd in daySet) { streakCur++; dd-- }
+    var streakBest = 0
+    var run = 0
+    var prevDay = Long.MIN_VALUE
+    for (x in daySet) {
+        run = if (x == prevDay + 1) run + 1 else 1
+        if (run > streakBest) streakBest = run
+        prevDay = x
+    }
+    val milestone = listOf(1000, 500, 250, 100, 50, 10).firstOrNull { history.size >= it }
+
+    card?.let { bmp ->
+        AlertDialog(
+            onDismissRequest = { card = null },
+            title = { Text("Your recap") },
+            text = {
+                Image(
+                    bitmap = bmp.asImageBitmap(), contentDescription = "Recap card",
+                    modifier = Modifier.fillMaxWidth().aspectRatio(1080f / 1350f).clip(RoundedCornerShape(16.dp))
+                )
+            },
+            confirmButton = { TextButton(onClick = { ShareCard.share(ctx, bmp); card = null }) { Text("Share") } },
+            dismissButton = { TextButton(onClick = { card = null }) { Text("Close") } }
+        )
+    }
 
     if (confirmClear) {
         AlertDialog(
@@ -1011,6 +1058,32 @@ fun StatsScreen(songs: List<Song>, vm: MusicViewModel, onBack: () -> Unit) {
                 Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     StatText("Listening time", hm(totalMs), Modifier.weight(1f))
                     StatText("Plays", "${plays.size}", Modifier.weight(1f))
+                }
+            }
+            item {
+                Column {
+                    Row(Modifier.padding(horizontal = 20.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        StatText("Current streak", "$streakCur days", Modifier.weight(1f))
+                        StatText("Best streak", "$streakBest days", Modifier.weight(1f))
+                    }
+                    if (milestone != null) {
+                        Text(
+                            "Milestone: $milestone plays reached", fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 20.dp, top = 8.dp)
+                        )
+                    }
+                    AssistChip(
+                        onClick = {
+                            val label = when (range) { 7 -> "Last 7 days"; 30 -> "Last 30 days"; else -> "All time" }
+                            card = ShareCard.create(
+                                label, hm(totalMs), plays.size,
+                                topSongs.map { it.value.first().title to it.value.size },
+                                topArtists.firstOrNull()?.key, streakCur, accentArgb
+                            )
+                        },
+                        label = { Text("Create recap card") },
+                        modifier = Modifier.padding(start = 16.dp, top = 8.dp)
+                    )
                 }
             }
             item {
@@ -1464,12 +1537,128 @@ fun EqualizerScreen(onBack: () -> Unit) {
 }
 
 @Composable
+fun VinylArt(artwork: Any?, playing: Boolean, modifier: Modifier) {
+    var angle by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (playing) {
+            var last = withFrameNanos { it }
+            while (true) {
+                val now = withFrameNanos { it }
+                angle = (angle + (now - last) / 1_000_000_000f * 36f) % 360f
+                last = now
+            }
+        }
+    }
+    Box(modifier.aspectRatio(1f), Alignment.Center) {
+        Box(Modifier.fillMaxSize().rotate(angle), Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val r = size.minDimension / 2f
+                drawCircle(Color(0xFF0B0B0B), radius = r)
+                for (i in 1..7) {
+                    drawCircle(Color(0xFF1B1B1B), radius = r * (0.42f + i * 0.07f), style = Stroke(width = 2f))
+                }
+            }
+            Art(artwork, Modifier.fillMaxSize(0.38f).clip(CircleShape))
+            Box(Modifier.size(12.dp).clip(CircleShape).background(Color(0xFF0B0B0B)))
+        }
+    }
+}
+
+@Composable
+fun LyricsScreen(vm: MusicViewModel, onBack: () -> Unit) {
+    val ui by vm.ui.collectAsState()
+    val state by vm.lyrics.collectAsState()
+    val listState = rememberLazyListState()
+    var menu by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.attachLyrics(uri)
+    }
+    LaunchedEffect(ui.mediaId) { vm.loadLyrics() }
+
+    val songId = ui.mediaId.toLongOrNull()
+    val current = state
+    val loading = current == null || current.songId != songId
+    val lyrics = if (loading) null else current?.lyrics
+    val activeIdx = if (lyrics != null && lyrics.synced) {
+        lyrics.lines.indexOfLast { (it.timeMs ?: Long.MAX_VALUE) <= ui.positionMs }
+    } else -1
+    LaunchedEffect(activeIdx) {
+        if (activeIdx >= 0) listState.animateScrollToItem(maxOf(0, activeIdx - 2))
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Column(Modifier.weight(1f)) {
+                Text("Lyrics", fontSize = 24.sp)
+                Text(ui.title, fontSize = 13.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box {
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, "Lyrics options") }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text("Add lyrics file (.lrc or .txt)") },
+                        onClick = { menu = false; picker.launch(arrayOf("*/*")) }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Remove saved lyrics") },
+                        onClick = { menu = false; vm.removeLyrics() }
+                    )
+                }
+            }
+        }
+        if (loading) {
+            Center("Looking for lyrics...")
+        } else if (lyrics == null) {
+            Column(
+                Modifier.fillMaxSize().padding(32.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("No lyrics found", fontSize = 20.sp)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "The app looks inside the song's tags and for a .lrc file with the same name. " +
+                        "You can also add a .lrc or .txt file yourself.",
+                    color = Color.Gray, fontSize = 13.sp
+                )
+                Spacer(Modifier.height(20.dp))
+                Button(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Add lyrics file") }
+            }
+        } else {
+            LazyColumn(
+                state = listState, modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                itemsIndexed(lyrics.lines) { i, l ->
+                    val active = i == activeIdx
+                    Text(
+                        l.text.ifBlank { "\u266A" },
+                        fontSize = if (active) 24.sp else 20.sp,
+                        color = when {
+                            !lyrics.synced -> Color.Unspecified
+                            active -> MaterialTheme.colorScheme.primary
+                            else -> Color.Gray
+                        },
+                        modifier = Modifier.fillMaxWidth().clickable(enabled = l.timeMs != null) {
+                            l.timeMs?.let { vm.seekTo(it) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit, onFolders: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
     var showBackup by remember { mutableStateOf(false) }
     var showHome by remember { mutableStateOf(false) }
     val light by vm.light.collectAsState()
+    val vinyl by vm.vinyl.collectAsState()
     val layout by vm.homeLayout.collectAsState()
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportBackup(uri)
@@ -1548,6 +1737,13 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             FilterChip(selected = !light && soft, onClick = { vm.setLight(false); vm.setSoftDark(true) }, label = { Text("Soft Dark") })
             FilterChip(selected = light, onClick = { vm.setLight(true) }, label = { Text("Light") })
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Vinyl mode", fontSize = 16.sp)
+                Text("Show a spinning record on Now Playing", fontSize = 12.sp, color = Color.Gray)
+            }
+            Switch(checked = vinyl, onCheckedChange = { vm.setVinyl(it) })
+        }
         ToolRow(Icons.Filled.Dashboard, "Customize Home", "Show, hide and reorder Home sections", { showHome = true })
         Text("Library tools", fontSize = 16.sp)
         ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
@@ -1591,7 +1787,7 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit) {
+fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val favs by vm.favorites.collectAsState()
     val songId = ui.mediaId.toLongOrNull()
@@ -1603,6 +1799,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
     val sleepOn = sleepLeft > 0 || sleepEos
     if (showSleep) SleepTimerDialog { showSleep = false }
     var showSpeed by remember { mutableStateOf(false) }
+    val vinyl by vm.vinyl.collectAsState()
     var showAb by remember { mutableStateOf(false) }
     val abA by vm.abA.collectAsState()
     if (showSpeed) SpeedDialog(vm) { showSpeed = false }
@@ -1632,7 +1829,11 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             }
         }
         Spacer(Modifier.height(8.dp))
-        Art(ui.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)))
+        if (vinyl) {
+            VinylArt(ui.artwork, ui.isPlaying, Modifier.fillMaxWidth(0.92f))
+        } else {
+            Art(ui.artwork, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(20.dp)))
+        }
         Spacer(Modifier.height(28.dp))
         Text(ui.title, fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(ui.artist, color = Color.Gray, maxLines = 1)
@@ -1681,13 +1882,14 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             AssistChip(
                 onClick = { showSpeed = true },
                 label = { Text(if (ui.speed != 1f || ui.pitch != 1f) "%.2fx".format(ui.speed) else "Speed") }
             )
             AssistChip(onClick = { showAb = true }, label = { Text(if (abA != null) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
+            AssistChip(onClick = onLyrics, label = { Text("Lyrics") })
         }
     }
 }
