@@ -62,6 +62,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.text.font.FontWeight
 import java.text.Normalizer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.rotate
@@ -1693,14 +1697,18 @@ fun LyricsScreen(vm: MusicViewModel, onBack: () -> Unit) {
 
 @Composable
 fun SkipButton(seconds: Int, forward: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, Modifier.size(52.dp)) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                Icons.Filled.Replay, if (forward) "Skip forward $seconds seconds" else "Skip back $seconds seconds",
-                Modifier.size(36.dp).graphicsLayer { scaleX = if (forward) -1f else 1f },
-                tint = Color.Gray
-            )
-            Text("$seconds", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+    val desc = if (forward) "Skip forward $seconds seconds" else "Skip back $seconds seconds"
+    IconButton(onClick = onClick, Modifier.size(44.dp)) {
+        if (seconds == 10) {
+            Icon(if (forward) Icons.Filled.Forward10 else Icons.Filled.Replay10, desc, Modifier.size(32.dp))
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    Icons.Filled.Replay, desc,
+                    Modifier.size(32.dp).graphicsLayer { scaleX = if (forward) -1f else 1f }
+                )
+                Text("$seconds", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }
@@ -1747,6 +1755,190 @@ fun AlphabetIndex(letters: List<Char>, active: Set<Char>, onSelect: (Char) -> Un
                     color = if (c in active) MaterialTheme.colorScheme.primary else Color.Gray
                 )
             }
+        }
+    }
+}
+
+@Composable
+fun VinylNowPlaying(
+    vm: MusicViewModel, ui: PlayerUi, isFav: Boolean, songId: Long?, skip: Int,
+    abOn: Boolean, sleepOn: Boolean,
+    onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit,
+    onSleep: () -> Unit, onBookmark: () -> Unit, onSpeed: () -> Unit, onAb: () -> Unit
+) {
+    val lyricsState by vm.lyrics.collectAsState()
+    LaunchedEffect(ui.mediaId) { vm.loadLyrics() }
+    val ls = lyricsState
+    val lyrics = if (ls != null && ls.songId == songId) ls.lyrics else null
+    val activeIdx = if (lyrics != null && lyrics.synced) {
+        lyrics.lines.indexOfLast { (it.timeMs ?: Long.MAX_VALUE) <= ui.positionMs }
+    } else -1
+    val line1 = lyrics?.lines?.getOrNull(maxOf(activeIdx, 0))?.text?.ifBlank { "\u266A" }
+    val line2 = lyrics?.lines?.getOrNull(maxOf(activeIdx, 0) + 1)?.text
+    val primary = MaterialTheme.colorScheme.primary
+    val track = MaterialTheme.colorScheme.surfaceVariant
+    val onBg = MaterialTheme.colorScheme.onBackground
+    val durState = rememberUpdatedState(ui.durationMs)
+
+    Column(Modifier.fillMaxSize().padding(top = 8.dp, bottom = 12.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = onSleep) {
+                Icon(Icons.Filled.Bedtime, "Sleep timer", tint = if (sleepOn) primary else LocalContentColor.current)
+            }
+            IconButton(onClick = onBookmark) { Icon(Icons.Filled.BookmarkBorder, "Bookmarks") }
+            IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
+        }
+        Column(Modifier.padding(horizontal = 24.dp)) {
+            Text(
+                ui.title.uppercase(), fontSize = 26.sp, fontWeight = FontWeight.Bold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis
+            )
+            Text(ui.artist, fontSize = 15.sp, color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${fmt(ui.positionMs)} / ${fmt(ui.durationMs)}", fontSize = 12.sp, color = Color.Gray)
+        }
+
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            val d = minOf(maxHeight, maxWidth)
+            var angle by remember { mutableFloatStateOf(0f) }
+            var dragFrac by remember { mutableStateOf<Float?>(null) }
+            LaunchedEffect(ui.isPlaying) {
+                if (ui.isPlaying) {
+                    var last = withFrameNanos { it }
+                    while (true) {
+                        val now = withFrameNanos { it }
+                        angle = (angle + (now - last) / 1_000_000_000f * 30f) % 360f
+                        last = now
+                    }
+                }
+            }
+            val frac = dragFrac ?: if (ui.durationMs > 0) (ui.positionMs.toFloat() / ui.durationMs).coerceIn(0f, 1f) else 0f
+
+            // Big round artwork with a progress arc around it (drag the arc to seek)
+            Box(
+                Modifier.align(Alignment.CenterStart).offset(x = 84.dp).requiredSize(d)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            val cx = size.width / 2f
+                            val cy = size.height / 2f
+                            fun fracAt(p: Offset): Float? {
+                                val dx = p.x - cx
+                                val dy = p.y - cy
+                                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                                if (dist < size.width * 0.40f || dist > size.width * 0.56f) return null
+                                var deg = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble()).toFloat()
+                                if (deg < 0f) deg += 360f
+                                return if (deg >= 180f) (deg - 180f) / 180f else null
+                            }
+                            val f0 = fracAt(down.position) ?: return@awaitEachGesture
+                            down.consume()
+                            dragFrac = f0
+                            var lastFrac = f0
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                val ch = ev.changes.firstOrNull() ?: break
+                                if (!ch.pressed) break
+                                ch.consume()
+                                fracAt(ch.position)?.let { lastFrac = it; dragFrac = it }
+                            }
+                            dragFrac = null
+                            val dur = durState.value
+                            if (dur > 0) vm.seekTo((lastFrac * dur).toLong())
+                        }
+                    },
+                Alignment.Center
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val c = Offset(size.width / 2f, size.height / 2f)
+                    val r = size.minDimension * 0.47f
+                    val sw = 5.dp.toPx()
+                    drawCircle(track.copy(alpha = 0.55f), radius = size.minDimension * 0.45f)
+                    drawArc(
+                        track, 180f, 180f, false, Offset(c.x - r, c.y - r), Size(2 * r, 2 * r),
+                        style = Stroke(width = sw, cap = StrokeCap.Round)
+                    )
+                    if (frac > 0f) {
+                        drawArc(
+                            primary, 180f, 180f * frac, false, Offset(c.x - r, c.y - r), Size(2 * r, 2 * r),
+                            style = Stroke(width = sw, cap = StrokeCap.Round)
+                        )
+                    }
+                    val a = Math.toRadians((180f + 180f * frac).toDouble())
+                    drawCircle(
+                        primary, radius = sw * 1.7f,
+                        center = Offset(c.x + r * kotlin.math.cos(a).toFloat(), c.y + r * kotlin.math.sin(a).toFloat())
+                    )
+                }
+                Box(Modifier.size(d * 0.82f).rotate(angle).clip(CircleShape)) {
+                    Art(ui.artwork, Modifier.fillMaxSize())
+                }
+                Box(Modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.background))
+            }
+
+            // Vertical control capsule
+            Column(
+                Modifier.align(Alignment.CenterStart).padding(start = 16.dp).width(56.dp)
+                    .clip(RoundedCornerShape(28.dp)).background(track).padding(vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(44.dp)) {
+                    Icon(Icons.Filled.Shuffle, "Shuffle", tint = if (ui.shuffle) primary else Color.Gray)
+                }
+                IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(44.dp)) {
+                    Icon(
+                        if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                        "Repeat", tint = if (ui.repeatMode == Player.REPEAT_MODE_OFF) Color.Gray else primary
+                    )
+                }
+                IconButton(onClick = { vm.next() }, Modifier.size(44.dp)) { Icon(Icons.Filled.SkipNext, "Next") }
+                FilledIconButton(
+                    onClick = { vm.togglePlay() }, Modifier.size(52.dp),
+                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = primary, contentColor = Color.Black)
+                ) {
+                    Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(30.dp))
+                }
+                IconButton(onClick = { vm.previous() }, Modifier.size(44.dp)) { Icon(Icons.Filled.SkipPrevious, "Previous") }
+                IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.size(44.dp)) {
+                    Icon(
+                        if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
+                        tint = if (isFav) primary else Color.Gray
+                    )
+                }
+            }
+        }
+
+        Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (line1 != null) {
+                Text(line1, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (line2 != null) {
+                    Text(
+                        line2, fontSize = 16.sp, textAlign = TextAlign.Center, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = onBg.copy(alpha = 0.4f)
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SkipButton(skip, forward = false) { vm.skipBy(-skip) }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = onLyrics) { Text("See all lyrics") }
+                Spacer(Modifier.width(8.dp))
+                SkipButton(skip, forward = true) { vm.skipBy(skip) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AssistChip(
+                onClick = onSpeed,
+                label = { Text(if (ui.speed != 1f || ui.pitch != 1f) "%.2fx".format(ui.speed) else "Speed") }
+            )
+            AssistChip(onClick = onAb, label = { Text(if (abOn) "A-B on" else "A-B repeat") })
+            AssistChip(onClick = onEq, label = { Text("Equalizer") })
         }
     }
 }
@@ -1912,8 +2104,18 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
     if (showSpeed) SpeedDialog(vm) { showSpeed = false }
     if (showAb) AbDialog(vm) { showAb = false }
     if (showBm) BookmarkDialog(vm, songId) { showBm = false }
+    if (vinyl) {
+        VinylNowPlaying(
+            vm = vm, ui = ui, isFav = isFav, songId = songId, skip = skip,
+            abOn = abA != null, sleepOn = sleepOn,
+            onBack = onBack, onQueue = onQueue, onEq = onEq, onLyrics = onLyrics,
+            onSleep = { showSleep = true }, onBookmark = { showBm = true },
+            onSpeed = { showSpeed = true }, onAb = { showAb = true }
+        )
+        return
+    }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1954,38 +2156,35 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             Text(fmt(ui.positionMs), fontSize = 12.sp, color = Color.Gray)
             Text(fmt(ui.durationMs), fontSize = 12.sp, color = Color.Gray)
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            SkipButton(skip, forward = false) { vm.skipBy(-skip) }
-            Spacer(Modifier.width(40.dp))
-            SkipButton(skip, forward = true) { vm.skipBy(skip) }
-        }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(12.dp))
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(48.dp)) {
+            IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(38.dp)) {
                 Icon(
                     Icons.Filled.Shuffle, "Shuffle",
                     tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else Color.Gray
                 )
             }
-            IconButton(onClick = { vm.previous() }, Modifier.size(56.dp)) {
-                Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(36.dp))
+            IconButton(onClick = { vm.previous() }, Modifier.size(44.dp)) {
+                Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(30.dp))
             }
+            SkipButton(skip, forward = false) { vm.skipBy(-skip) }
             FilledIconButton(
-                onClick = { vm.togglePlay() }, Modifier.size(72.dp),
+                onClick = { vm.togglePlay() }, Modifier.size(62.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.Black
                 )
             ) {
-                Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(40.dp))
+                Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(36.dp))
             }
-            IconButton(onClick = { vm.next() }, Modifier.size(56.dp)) {
-                Icon(Icons.Filled.SkipNext, "Next", Modifier.size(36.dp))
+            SkipButton(skip, forward = true) { vm.skipBy(skip) }
+            IconButton(onClick = { vm.next() }, Modifier.size(44.dp)) {
+                Icon(Icons.Filled.SkipNext, "Next", Modifier.size(30.dp))
             }
-            IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(48.dp)) {
+            IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(38.dp)) {
                 Icon(
                     if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
                     "Repeat",
