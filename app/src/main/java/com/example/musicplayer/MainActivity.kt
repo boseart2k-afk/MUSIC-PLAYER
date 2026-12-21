@@ -58,6 +58,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import android.graphics.Bitmap
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.text.font.FontWeight
+import java.text.Normalizer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.ui.draw.rotate
@@ -271,21 +275,57 @@ fun SongsScreen(
         if (shown.isEmpty()) {
             Center(if (onlyFav) "No favorites yet. Tap the heart on a song." else "No songs found")
         } else {
-            LazyColumn(Modifier.fillMaxSize()) {
-                itemsIndexed(shown, key = { _, s -> s.id }) { i, s ->
-                    SongRow(
-                        song = s,
-                        isFav = s.id in favs,
-                        onClick = { vm.play(shown, i); onOpen() },
-                        onFav = { vm.toggleFavorite(s.id) },
-                        onPlayNext = { vm.playNext(s) },
-                        onAddQueue = { vm.addToQueue(s) },
-                        onAddToPlaylist = { onAddToPlaylist(s) }
+            val listState = rememberLazyListState()
+            val scope = rememberCoroutineScope()
+            val letters = remember { listOf('#') + ('A'..'Z').toList() }
+            val firstIdx = remember(shown) {
+                val m = LinkedHashMap<Char, Int>()
+                shown.forEachIndexed { i, song ->
+                    val k = indexKey(song.title)
+                    if (!m.containsKey(k)) m[k] = i
+                }
+                m
+            }
+            val showIndex = shown.size >= 15 && query.isBlank()
+            Box(Modifier.fillMaxSize()) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(end = if (showIndex) 22.dp else 0.dp)
+                ) {
+                    itemsIndexed(shown, key = { _, s -> s.id }) { i, s ->
+                        SongRow(
+                            song = s,
+                            isFav = s.id in favs,
+                            onClick = { vm.play(shown, i); onOpen() },
+                            onFav = { vm.toggleFavorite(s.id) },
+                            onPlayNext = { vm.playNext(s) },
+                            onAddQueue = { vm.addToQueue(s) },
+                            onAddToPlaylist = { onAddToPlaylist(s) }
+                        )
+                    }
+                }
+                if (showIndex) {
+                    AlphabetIndex(
+                        letters = letters,
+                        active = firstIdx.keys,
+                        onSelect = { c ->
+                            val start = letters.indexOf(c)
+                            val target = letters.drop(start).firstOrNull { it in firstIdx }?.let { firstIdx[it] }
+                                ?: (firstIdx.values.maxOrNull() ?: 0)
+                            scope.launch { listState.scrollToItem(target) }
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.9f).width(26.dp)
                     )
                 }
             }
         }
     }
+}
+
+private fun indexKey(title: String): Char {
+    val base = Normalizer.normalize(title.trim().take(1), Normalizer.Form.NFD).firstOrNull()?.uppercaseChar()
+    return if (base != null && base in 'A'..'Z') base else '#'
 }
 
 @Composable
@@ -1652,6 +1692,66 @@ fun LyricsScreen(vm: MusicViewModel, onBack: () -> Unit) {
 }
 
 @Composable
+fun SkipButton(seconds: Int, forward: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, Modifier.size(52.dp)) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                Icons.Filled.Replay, if (forward) "Skip forward $seconds seconds" else "Skip back $seconds seconds",
+                Modifier.size(36.dp).graphicsLayer { scaleX = if (forward) -1f else 1f },
+                tint = Color.Gray
+            )
+            Text("$seconds", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.Gray)
+        }
+    }
+}
+
+@Composable
+fun AlphabetIndex(letters: List<Char>, active: Set<Char>, onSelect: (Char) -> Unit, modifier: Modifier) {
+    var touched by remember { mutableStateOf<Char?>(null) }
+    val select by rememberUpdatedState(onSelect)
+    Box(modifier) {
+        touched?.let { c ->
+            Box(
+                Modifier.align(Alignment.CenterStart).offset(x = (-76).dp).size(56.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primary),
+                Alignment.Center
+            ) { Text("$c", fontSize = 28.sp, color = Color.Black) }
+        }
+        Column(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    down.consume()
+                    fun pick(y: Float) {
+                        val i = (y / size.height * letters.size).toInt().coerceIn(0, letters.size - 1)
+                        touched = letters[i]
+                        select(letters[i])
+                    }
+                    pick(down.position.y)
+                    while (true) {
+                        val ev = awaitPointerEvent()
+                        val ch = ev.changes.firstOrNull() ?: break
+                        if (!ch.pressed) break
+                        ch.consume()
+                        pick(ch.position.y)
+                    }
+                    touched = null
+                }
+            },
+            verticalArrangement = Arrangement.SpaceEvenly,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            letters.forEach { c ->
+                Text(
+                    "$c", fontSize = 10.sp,
+                    color = if (c in active) MaterialTheme.colorScheme.primary else Color.Gray
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Unit, onFolders: () -> Unit) {
     val accent by vm.accent.collectAsState()
     val soft by vm.softDark.collectAsState()
@@ -1659,6 +1759,7 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
     var showHome by remember { mutableStateOf(false) }
     val light by vm.light.collectAsState()
     val vinyl by vm.vinyl.collectAsState()
+    val skip by vm.skipSec.collectAsState()
     val layout by vm.homeLayout.collectAsState()
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri != null) vm.exportBackup(uri)
@@ -1744,6 +1845,11 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             }
             Switch(checked = vinyl, onCheckedChange = { vm.setVinyl(it) })
         }
+        Text("Skip buttons", fontSize = 16.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = skip == 10, onClick = { vm.setSkipSec(10) }, label = { Text("10 seconds") })
+            FilterChip(selected = skip == 15, onClick = { vm.setSkipSec(15) }, label = { Text("15 seconds") })
+        }
         ToolRow(Icons.Filled.Dashboard, "Customize Home", "Show, hide and reorder Home sections", { showHome = true })
         Text("Library tools", fontSize = 16.sp)
         ToolRow(Icons.Filled.ContentCopy, "Duplicate finder", "Find identical or repeated songs", onDupes)
@@ -1800,6 +1906,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
     if (showSleep) SleepTimerDialog { showSleep = false }
     var showSpeed by remember { mutableStateOf(false) }
     val vinyl by vm.vinyl.collectAsState()
+    val skip by vm.skipSec.collectAsState()
     var showAb by remember { mutableStateOf(false) }
     val abA by vm.abA.collectAsState()
     if (showSpeed) SpeedDialog(vm) { showSpeed = false }
@@ -1847,7 +1954,12 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             Text(fmt(ui.positionMs), fontSize = 12.sp, color = Color.Gray)
             Text(fmt(ui.durationMs), fontSize = 12.sp, color = Color.Gray)
         }
-        Spacer(Modifier.height(16.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            SkipButton(skip, forward = false) { vm.skipBy(-skip) }
+            Spacer(Modifier.width(40.dp))
+            SkipButton(skip, forward = true) { vm.skipBy(skip) }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

@@ -164,6 +164,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _vinyl = MutableStateFlow(prefs.getBoolean("vinyl", false))
     val vinyl: StateFlow<Boolean> = _vinyl.asStateFlow()
 
+    private val _skipSec = MutableStateFlow(prefs.getInt("skip", 10))
+    val skipSec: StateFlow<Int> = _skipSec.asStateFlow()
+
     private var restored = false
     private var controller: MediaController? = null
 
@@ -898,6 +901,20 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         LyricsLoader.delete(getApplication(), id)
         toast("Saved lyrics removed")
         loadLyrics()
+    }
+
+    fun setSkipSec(v: Int) {
+        _skipSec.value = v
+        prefs.edit().putInt("skip", v).apply()
+    }
+
+    /** Positive = forward, negative = back. */
+    fun skipBy(seconds: Int) {
+        val c = controller ?: return
+        val dur = c.duration
+        var t = c.currentPosition + seconds * 1000L
+        t = if (dur > 0) t.coerceIn(0L, dur) else t.coerceAtLeast(0L)
+        c.seekTo(t)
     }
 
     fun togglePlay() { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
