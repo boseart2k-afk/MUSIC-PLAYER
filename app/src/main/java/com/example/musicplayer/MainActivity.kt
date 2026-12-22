@@ -77,9 +77,25 @@ import androidx.media3.common.Player
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 
+/** Lets the media notification ask the app to open the Now Playing screen. */
+object NavEvents {
+    val openNowPlaying = kotlinx.coroutines.flow.MutableStateFlow(false)
+}
+
 class MainActivity : ComponentActivity() {
+    private fun handleIntent(i: android.content.Intent?) {
+        if (i?.getBooleanExtra("open_now", false) == true) NavEvents.openNowPlaying.value = true
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIntent(intent)
         setContent {
             val vm: MusicViewModel = viewModel()
             val accent by vm.accent.collectAsState()
@@ -166,6 +182,15 @@ fun App(vm: MusicViewModel) {
     var showDupes by remember { mutableStateOf(false) }
     var showStorage by remember { mutableStateOf(false) }
     var showFolders by remember { mutableStateOf(false) }
+    val openNowReq by NavEvents.openNowPlaying.collectAsState()
+    LaunchedEffect(openNowReq) {
+        if (openNowReq) {
+            showQueue = false; showEq = false; showLyrics = false; showStats = false
+            showDupes = false; showStorage = false; showFolders = false
+            showNow = true
+            NavEvents.openNowPlaying.value = false
+        }
+    }
     val ui by vm.ui.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
@@ -2168,10 +2193,10 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
                     tint = if (ui.shuffle) MaterialTheme.colorScheme.primary else Color.Gray
                 )
             }
+            SkipButton(skip, forward = false) { vm.skipBy(-skip) }
             IconButton(onClick = { vm.previous() }, Modifier.size(44.dp)) {
                 Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(30.dp))
             }
-            SkipButton(skip, forward = false) { vm.skipBy(-skip) }
             FilledIconButton(
                 onClick = { vm.togglePlay() }, Modifier.size(62.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
@@ -2180,10 +2205,10 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             ) {
                 Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(36.dp))
             }
-            SkipButton(skip, forward = true) { vm.skipBy(skip) }
             IconButton(onClick = { vm.next() }, Modifier.size(44.dp)) {
                 Icon(Icons.Filled.SkipNext, "Next", Modifier.size(30.dp))
             }
+            SkipButton(skip, forward = true) { vm.skipBy(skip) }
             IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(38.dp)) {
                 Icon(
                     if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
