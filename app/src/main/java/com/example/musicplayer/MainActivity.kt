@@ -63,6 +63,8 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.text.font.FontWeight
 import java.text.Normalizer
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.style.TextAlign
@@ -117,13 +119,15 @@ class MainActivity : ComponentActivity() {
             }
             val scheme = if (light) {
                 lightColorScheme(
-                    primary = Color(accent), background = bg, surface = bg,
+                    primary = lerp(Color(accent), Color.Black, 0.35f), onPrimary = Color.White,
+                    background = bg, surface = bg,
                     surfaceVariant = Color(0xFFECECF1),
                     onBackground = Color(0xFF111114), onSurface = Color(0xFF111114)
                 )
             } else {
                 darkColorScheme(
-                    primary = Color(accent), background = bg, surface = bg,
+                    primary = Color(accent), onPrimary = Color.Black,
+                    background = bg, surface = bg,
                     surfaceVariant = if (soft) Color(0xFF22222A) else Color(0xFF121212),
                     onBackground = Color.White, onSurface = Color.White
                 )
@@ -1721,16 +1725,16 @@ fun LyricsScreen(vm: MusicViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-fun SkipButton(seconds: Int, forward: Boolean, onClick: () -> Unit) {
+fun SkipButton(seconds: Int, forward: Boolean, boxSize: Dp = 44.dp, onClick: () -> Unit) {
     val desc = if (forward) "Skip forward $seconds seconds" else "Skip back $seconds seconds"
-    IconButton(onClick = onClick, Modifier.size(44.dp)) {
+    IconButton(onClick = onClick, Modifier.size(boxSize)) {
         if (seconds == 10) {
-            Icon(if (forward) Icons.Filled.Forward10 else Icons.Filled.Replay10, desc, Modifier.size(32.dp))
+            Icon(if (forward) Icons.Filled.Forward10 else Icons.Filled.Replay10, desc, Modifier.size(boxSize * 0.73f))
         } else {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     Icons.Filled.Replay, desc,
-                    Modifier.size(32.dp).graphicsLayer { scaleX = if (forward) -1f else 1f }
+                    Modifier.size(boxSize * 0.73f).graphicsLayer { scaleX = if (forward) -1f else 1f }
                 )
                 Text("$seconds", fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
@@ -1748,7 +1752,7 @@ fun AlphabetIndex(letters: List<Char>, active: Set<Char>, onSelect: (Char) -> Un
                 Modifier.align(Alignment.CenterStart).offset(x = (-76).dp).size(56.dp)
                     .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.primary),
                 Alignment.Center
-            ) { Text("$c", fontSize = 28.sp, color = Color.Black) }
+            ) { Text("$c", fontSize = 28.sp, color = MaterialTheme.colorScheme.onPrimary) }
         }
         Column(
             Modifier.fillMaxSize().pointerInput(Unit) {
@@ -1902,31 +1906,30 @@ fun VinylNowPlaying(
                 Box(Modifier.size(14.dp).clip(CircleShape).background(MaterialTheme.colorScheme.background))
             }
 
-            // Vertical control capsule
+            // Vertical control capsule: skip buttons outside, previous/next next to play
+            val btn = minOf(maxOf((maxHeight - 32.dp) / 7.6f, 34.dp), 44.dp)
             Column(
                 Modifier.align(Alignment.CenterStart).padding(start = 16.dp).width(56.dp)
                     .clip(RoundedCornerShape(28.dp)).background(track).padding(vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(44.dp)) {
+                IconButton(onClick = { vm.toggleShuffle() }, Modifier.size(btn)) {
                     Icon(Icons.Filled.Shuffle, "Shuffle", tint = if (ui.shuffle) primary else Color.Gray)
                 }
-                IconButton(onClick = { vm.cycleRepeat() }, Modifier.size(44.dp)) {
-                    Icon(
-                        if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
-                        "Repeat", tint = if (ui.repeatMode == Player.REPEAT_MODE_OFF) Color.Gray else primary
-                    )
-                }
-                IconButton(onClick = { vm.next() }, Modifier.size(44.dp)) { Icon(Icons.Filled.SkipNext, "Next") }
+                SkipButton(skip, forward = true, boxSize = btn) { vm.skipBy(skip) }
+                IconButton(onClick = { vm.next() }, Modifier.size(btn)) { Icon(Icons.Filled.SkipNext, "Next") }
                 FilledIconButton(
-                    onClick = { vm.togglePlay() }, Modifier.size(52.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = primary, contentColor = Color.Black)
+                    onClick = { vm.togglePlay() }, Modifier.size(btn * 1.2f),
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = primary, contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(30.dp))
+                    Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(btn * 0.7f))
                 }
-                IconButton(onClick = { vm.previous() }, Modifier.size(44.dp)) { Icon(Icons.Filled.SkipPrevious, "Previous") }
-                IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.size(44.dp)) {
+                IconButton(onClick = { vm.previous() }, Modifier.size(btn)) { Icon(Icons.Filled.SkipPrevious, "Previous") }
+                SkipButton(skip, forward = false, boxSize = btn) { vm.skipBy(-skip) }
+                IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.size(btn)) {
                     Icon(
                         if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
                         tint = if (isFav) primary else Color.Gray
@@ -1946,13 +1949,7 @@ fun VinylNowPlaying(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SkipButton(skip, forward = false) { vm.skipBy(-skip) }
-                Spacer(Modifier.width(8.dp))
-                FilledTonalButton(onClick = onLyrics) { Text("See all lyrics") }
-                Spacer(Modifier.width(8.dp))
-                SkipButton(skip, forward = true) { vm.skipBy(skip) }
-            }
+            FilledTonalButton(onClick = onLyrics) { Text("See all lyrics") }
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1964,6 +1961,10 @@ fun VinylNowPlaying(
             )
             AssistChip(onClick = onAb, label = { Text(if (abOn) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
+            AssistChip(
+                onClick = { vm.cycleRepeat() },
+                label = { Text(when (ui.repeatMode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" }) }
+            )
         }
     }
 }
@@ -2037,9 +2038,9 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             confirmButton = { TextButton(onClick = { showHome = false }) { Text("Done") } }
         )
     }
-    val colors = listOf(0xFF8B5CF6, 0xFF3B82F6, 0xFF22C55E, 0xFFF97316, 0xFFEC4899).map { it.toInt() }
+    val colors = ACCENTS.map { it.color }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("Accent colour", fontSize = 16.sp)
+        Text("Accent colour - ${ACCENTS.firstOrNull { it.color == accent }?.name ?: ""}", fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             colors.forEach { c ->
                 Box(
@@ -2073,6 +2074,7 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
         ToolRow(Icons.Filled.PieChart, "Storage analyzer", "See how much space your music uses", onStorage)
         ToolRow(Icons.Filled.Folder, "Folder exclusion", "Hide folders like WhatsApp Audio or Ringtones", onFolders)
         ToolRow(Icons.Filled.Backup, "Backup & restore", "Save or restore playlists, favorites and settings", { showBackup = true })
+        Text("MUSIC PLAYER - VIBE PLAY", fontSize = 12.sp, color = Color.Gray, modifier = Modifier.padding(top = 8.dp))
     }
 }
 
@@ -2200,7 +2202,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             FilledIconButton(
                 onClick = { vm.togglePlay() }, Modifier.size(62.dp),
                 colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.Black
+                    containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary
                 )
             ) {
                 Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(36.dp))

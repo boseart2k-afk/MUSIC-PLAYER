@@ -57,7 +57,7 @@ object ShareCard {
             text("${n}x", 900f, y, 44f, alpha = 200, maxW = 120f)
         }
         if (topArtist != null) text("Top artist: $topArtist", 80f, 1200f, 52f, true)
-        text("Made with my offline Music Player", 80f, 1290f, 34f, alpha = 150)
+        text("Made with Vibe Play", 80f, 1290f, 34f, alpha = 150)
         return bmp
     }
 

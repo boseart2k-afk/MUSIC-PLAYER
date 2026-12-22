@@ -54,6 +54,17 @@ data class QueueEntry(
 
 data class LyricsState(val songId: Long, val lyrics: Lyrics?)
 
+data class AccentOption(val name: String, val color: Int)
+
+/** Violet is the signature/default colour. */
+val ACCENTS = listOf(
+    AccentOption("Violet", 0xFF8B5CF6.toInt()),
+    AccentOption("Champagne Gold", 0xFFE6C98A.toInt()),
+    AccentOption("Teal", 0xFF2DD4BF.toInt()),
+    AccentOption("Rose Pink", 0xFFFF6B9D.toInt()),
+    AccentOption("Ice Blue", 0xFF8CD3FF.toInt())
+)
+
 data class HomeSection(val id: String, val visible: Boolean)
 
 data class Bookmark(val positionMs: Long, val label: String)
@@ -92,7 +103,9 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     )
     val favorites: StateFlow<Set<Long>> = _favorites.asStateFlow()
 
-    private val _accent = MutableStateFlow(prefs.getInt("accent", 0xFF8B5CF6.toInt()))
+    private val _accent = MutableStateFlow(
+        prefs.getInt("accent", ACCENTS[0].color).let { c -> if (ACCENTS.any { it.color == c }) c else ACCENTS[0].color }
+    )
     val accent: StateFlow<Int> = _accent.asStateFlow()
 
     private val _softDark = MutableStateFlow(prefs.getBoolean("softDark", false))
@@ -580,7 +593,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                     _history.value = hist.sortedBy { it.time }.takeLast(3000)
                     persistHistory()
                     root.optJSONObject("settings")?.let { st ->
-                        if (st.has("accent")) setAccent(st.getInt("accent"))
+                        if (st.has("accent") && ACCENTS.any { it.color == st.getInt("accent") }) setAccent(st.getInt("accent"))
                         if (st.has("softDark")) setSoftDark(st.getBoolean("softDark"))
                         if (st.has("light")) setLight(st.getBoolean("light"))
                         st.optJSONArray("excluded")?.let { ex ->
