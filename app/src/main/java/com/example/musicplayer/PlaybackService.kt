@@ -24,6 +24,7 @@ class PlaybackService : MediaSessionService() {
                 true // audio focus handling
             )
             .setHandleAudioBecomingNoisy(true) // pause when headphones unplug
+            .setWakeMode(C.WAKE_MODE_LOCAL) // keep the CPU awake while music plays with the screen off
             .build()
         SleepTimer.player = player
         AudioFx.init(this)

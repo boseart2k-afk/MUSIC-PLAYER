@@ -195,7 +195,7 @@ fun App(vm: MusicViewModel) {
             NavEvents.openNowPlaying.value = false
         }
     }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.uiBase.collectAsState()
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
 
@@ -283,10 +283,12 @@ fun SongsScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var onlyFav by rememberSaveable { mutableStateOf(false) }
-    val shown = songs.filter { s ->
-        (!onlyFav || s.id in favs) &&
-            (query.isBlank() || s.title.contains(query, true) || s.artist.contains(query, true) ||
-                s.album.contains(query, true) || s.genre.contains(query, true))
+    val shown = remember(songs, favs, query, onlyFav) {
+        songs.filter { s ->
+            (!onlyFav || s.id in favs) &&
+                (query.isBlank() || s.title.contains(query, true) || s.artist.contains(query, true) ||
+                    s.album.contains(query, true) || s.genre.contains(query, true))
+        }
     }
     Column(Modifier.fillMaxSize()) {
         OutlinedTextField(

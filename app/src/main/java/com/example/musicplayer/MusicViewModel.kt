@@ -23,7 +23,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
@@ -98,6 +102,11 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val _ui = MutableStateFlow(PlayerUi())
     val ui: StateFlow<PlayerUi> = _ui.asStateFlow()
 
+    /** Same as ui but without the playback position, so list screens are not redrawn every 500 ms. */
+    val uiBase: StateFlow<PlayerUi> = _ui.map { it.copy(positionMs = 0L) }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, PlayerUi())
+
     private val _favorites = MutableStateFlow<Set<Long>>(
         (prefs.getStringSet("favs", emptySet()) ?: emptySet()).mapNotNull { it.toLongOrNull() }.toSet()
     )
@@ -135,6 +144,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private var counted = false
     private var historyDirty = false
     private var tick = 0
+    private var pendingMs = 0L
+    private var queueSaveJob: Job? = null
 
     private val _dupes = MutableStateFlow<List<DupGroup>?>(null)
     val dupes: StateFlow<List<DupGroup>?> = _dupes.asStateFlow()
@@ -186,22 +197,20 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
             refresh(player)
-            if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
                 refreshQueue(player)
+            } else if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                _queueIndex.value = player.currentMediaItemIndex
             }
             if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) clearAb()
-            if (events.containsAny(
-                    Player.EVENT_IS_PLAYING_CHANGED,
-                    Player.EVENT_MEDIA_ITEM_TRANSITION,
-                    Player.EVENT_TIMELINE_CHANGED
-                )
-            ) persistQueue(player)
+            if (events.contains(Player.EVENT_TIMELINE_CHANGED)) scheduleQueueSave()
+            if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) savePosition(player)
             if (player.isPlaying &&
                 events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)
             ) {
                 player.currentMediaItem?.mediaId?.toLongOrNull()?.let { addRecent(it) }
             }
-            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) persistHistory()
+            if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && !player.isPlaying) { applyPending(); persistHistory() }
         }
     }
 
@@ -223,7 +232,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             while (true) {
                 controller?.let { if (it.isPlaying) { refresh(it); trackListening(it, 500L) } }
                 tick++
-                if (historyDirty && tick % 10 == 0) persistHistory()
+                if (historyDirty && tick % 120 == 0) persistHistory()
                 delay(500)
             }
         }
@@ -261,9 +270,12 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** Plays [index] of [list] (the list the user is currently looking at). */
     fun play(list: List<Song>, index: Int, startMs: Long = 0L) {
         val c = controller ?: return
-        c.setMediaItems(list.map { it.toMediaItem() }, index, startMs)
-        c.prepare()
-        c.play()
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.Default) { list.map { it.toMediaItem() } }
+            c.setMediaItems(items, index, startMs)
+            c.prepare()
+            c.play()
+        }
     }
 
     fun playNext(song: Song) {
@@ -419,6 +431,24 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
             }
         } catch (e: Exception) { }
         return out
+    }
+
+    // ---------- Queue saving (debounced, so big libraries do not cause hiccups) ----------
+    private fun scheduleQueueSave() {
+        queueSaveJob?.cancel()
+        queueSaveJob = viewModelScope.launch {
+            delay(2000)
+            val c = controller ?: return@launch
+            if (c.mediaItemCount == 0) return@launch
+            val ids = (0 until c.mediaItemCount).joinToString(",") { c.getMediaItemAt(it).mediaId }
+            prefs.edit().putString("queue", ids).apply()
+            savePosition(c)
+        }
+    }
+
+    private fun savePosition(p: Player) {
+        if (p.mediaItemCount == 0) return
+        prefs.edit().putInt("qindex", p.currentMediaItemIndex).putLong("qpos", p.currentPosition).apply()
     }
 
     // ---------- Queue restore ----------
@@ -689,7 +719,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     /** A play is counted after 10 seconds of real listening, so accidental taps do not inflate stats. */
     private fun trackListening(c: Player, dt: Long) {
         val id = c.currentMediaItem?.mediaId ?: return
-        if (id != trackId) { trackId = id; accMs = 0; counted = false }
+        if (id != trackId) { applyPending(); trackId = id; accMs = 0; counted = false }
         accMs += dt
         if (!counted) {
             if (accMs >= 10_000) {
@@ -705,24 +735,47 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
                 _history.value = (_history.value + ev).takeLast(3000)
                 historyDirty = true
             }
-        } else if (_history.value.isNotEmpty()) {
-            val list = _history.value.toMutableList()
-            list[list.lastIndex] = list.last().copy(listenedMs = list.last().listenedMs + dt)
-            _history.value = list
-            historyDirty = true
+        } else {
+            pendingMs += dt
+            if (pendingMs >= 10_000) applyPending()
         }
     }
 
-    private fun persistHistory() {
-        historyDirty = false
+    /** Adds the collected listening time to the latest play in one go (instead of copying the list every tick). */
+    private fun applyPending() {
+        val add = pendingMs
+        pendingMs = 0L
+        if (add <= 0L) return
+        val cur = _history.value
+        if (cur.isEmpty()) return
+        val list = cur.toMutableList()
+        list[list.lastIndex] = list.last().copy(listenedMs = list.last().listenedMs + add)
+        _history.value = list
+        historyDirty = true
+    }
+
+    private fun historyJson(snap: List<PlayEvent>): String {
         val arr = JSONArray()
-        _history.value.forEach { e ->
+        snap.forEach { e ->
             arr.put(
                 JSONObject().put("i", e.songId).put("t", e.title).put("a", e.artist)
                     .put("w", e.time).put("m", e.listenedMs)
             )
         }
-        prefs.edit().putString("history", arr.toString()).apply()
+        return arr.toString()
+    }
+
+    private fun persistHistory() {
+        historyDirty = false
+        val snap = _history.value
+        viewModelScope.launch(Dispatchers.Default) {
+            prefs.edit().putString("history", historyJson(snap)).apply()
+        }
+    }
+
+    private fun persistHistoryNow() {
+        historyDirty = false
+        prefs.edit().putString("history", historyJson(_history.value)).apply()
     }
 
     private fun loadHistory(): List<PlayEvent> {
@@ -740,6 +793,7 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     fun clearHistory() {
         _history.value = emptyList()
         accMs = 0
+        pendingMs = 0L
         counted = false
         historyDirty = false
         prefs.edit().remove("history").apply()
@@ -966,6 +1020,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        applyPending()
+        persistHistoryNow()
         getApplication<Application>().contentResolver.unregisterContentObserver(observer)
         controller?.release()
         super.onCleared()
