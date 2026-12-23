@@ -984,6 +984,8 @@ class MusicViewModel(app: Application) : AndroidViewModel(app) {
         c.seekTo(t)
     }
 
+    fun pausePlayback() { controller?.pause() }
+
     fun togglePlay() { controller?.let { if (it.isPlaying) it.pause() else it.play() } }
     fun next() { controller?.seekToNextMediaItem() }
     fun previous() { controller?.seekToPreviousMediaItem() }

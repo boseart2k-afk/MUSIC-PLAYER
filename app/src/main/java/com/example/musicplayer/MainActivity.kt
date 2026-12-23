@@ -181,6 +181,7 @@ fun App(vm: MusicViewModel) {
     var showQueue by remember { mutableStateOf(false) }
     var showEq by remember { mutableStateOf(false) }
     var showLyrics by remember { mutableStateOf(false) }
+    var showCutter by remember { mutableStateOf(false) }
     var pickSong by remember { mutableStateOf<Song?>(null) }
     var showStats by remember { mutableStateOf(false) }
     var showDupes by remember { mutableStateOf(false) }
@@ -190,7 +191,7 @@ fun App(vm: MusicViewModel) {
     LaunchedEffect(openNowReq) {
         if (openNowReq) {
             showQueue = false; showEq = false; showLyrics = false; showStats = false
-            showDupes = false; showStorage = false; showFolders = false
+            showDupes = false; showStorage = false; showFolders = false; showCutter = false
             showNow = true
             NavEvents.openNowPlaying.value = false
         }
@@ -199,6 +200,11 @@ fun App(vm: MusicViewModel) {
     val songs by vm.songs.collectAsState()
     val favs by vm.favorites.collectAsState()
 
+    if (showCutter) {
+        BackHandler { showCutter = false }
+        RingtoneCutterScreen(vm) { showCutter = false }
+        return
+    }
     if (showLyrics) {
         BackHandler { showLyrics = false }
         LyricsScreen(vm) { showLyrics = false }
@@ -236,7 +242,7 @@ fun App(vm: MusicViewModel) {
     }
     if (showNow) {
         BackHandler { showNow = false }
-        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true }, onEq = { showEq = true }, onLyrics = { showLyrics = true })
+        NowPlaying(vm, onBack = { showNow = false }, onQueue = { showQueue = true }, onEq = { showEq = true }, onLyrics = { showLyrics = true }, onRingtone = { showCutter = true })
         return
     }
 
@@ -1794,7 +1800,7 @@ fun AlphabetIndex(letters: List<Char>, active: Set<Char>, onSelect: (Char) -> Un
 fun VinylNowPlaying(
     vm: MusicViewModel, ui: PlayerUi, isFav: Boolean, songId: Long?, skip: Int,
     abOn: Boolean, sleepOn: Boolean,
-    onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit,
+    onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit, onRingtone: () -> Unit,
     onSleep: () -> Unit, onBookmark: () -> Unit, onSpeed: () -> Unit, onAb: () -> Unit
 ) {
     val lyricsState by vm.lyrics.collectAsState()
@@ -1971,6 +1977,7 @@ fun VinylNowPlaying(
             )
             AssistChip(onClick = onAb, label = { Text(if (abOn) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
+            AssistChip(onClick = onRingtone, label = { Text("Cut as ringtone") })
             AssistChip(
                 onClick = { vm.cycleRepeat() },
                 label = { Text(when (ui.repeatMode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" }) }
@@ -2122,7 +2129,7 @@ fun MiniPlayer(ui: PlayerUi, vm: MusicViewModel, onOpen: () -> Unit) {
 }
 
 @Composable
-fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit) {
+fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit, onRingtone: () -> Unit) {
     val ui by vm.ui.collectAsState()
     val favs by vm.favorites.collectAsState()
     val songId = ui.mediaId.toLongOrNull()
@@ -2145,7 +2152,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
         VinylNowPlaying(
             vm = vm, ui = ui, isFav = isFav, songId = songId, skip = skip,
             abOn = abA != null, sleepOn = sleepOn,
-            onBack = onBack, onQueue = onQueue, onEq = onEq, onLyrics = onLyrics,
+            onBack = onBack, onQueue = onQueue, onEq = onEq, onLyrics = onLyrics, onRingtone = onRingtone,
             onSleep = { showSleep = true }, onBookmark = { showBm = true },
             onSpeed = { showSpeed = true }, onAb = { showAb = true }
         )
@@ -2238,6 +2245,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             AssistChip(onClick = { showAb = true }, label = { Text(if (abA != null) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
             AssistChip(onClick = onLyrics, label = { Text("Lyrics") })
+            AssistChip(onClick = onRingtone, label = { Text("Cut as ringtone") })
         }
     }
 }
