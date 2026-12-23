@@ -1909,7 +1909,7 @@ fun VinylNowPlaying(
             }
 
             // Vertical control capsule: skip buttons outside, previous/next next to play
-            val btn = minOf(maxOf((maxHeight - 32.dp) / 7.6f, 34.dp), 44.dp)
+            val btn = minOf(maxOf((maxHeight - 32.dp) / 5.8f, 34.dp), 48.dp)
             Column(
                 Modifier.align(Alignment.CenterStart).padding(start = 16.dp).width(56.dp)
                     .clip(RoundedCornerShape(28.dp)).background(track).padding(vertical = 8.dp),
@@ -1920,7 +1920,6 @@ fun VinylNowPlaying(
                     Icon(Icons.Filled.Shuffle, "Shuffle", tint = if (ui.shuffle) primary else Color.Gray)
                 }
                 SkipButton(skip, forward = true, boxSize = btn) { vm.skipBy(skip) }
-                IconButton(onClick = { vm.next() }, Modifier.size(btn)) { Icon(Icons.Filled.SkipNext, "Next") }
                 FilledIconButton(
                     onClick = { vm.togglePlay() }, Modifier.size(btn * 1.2f),
                     colors = IconButtonDefaults.filledIconButtonColors(
@@ -1929,7 +1928,6 @@ fun VinylNowPlaying(
                 ) {
                     Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(btn * 0.7f))
                 }
-                IconButton(onClick = { vm.previous() }, Modifier.size(btn)) { Icon(Icons.Filled.SkipPrevious, "Previous") }
                 SkipButton(skip, forward = false, boxSize = btn) { vm.skipBy(-skip) }
                 IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.size(btn)) {
                     Icon(
@@ -1951,7 +1949,17 @@ fun VinylNowPlaying(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            FilledTonalButton(onClick = onLyrics) { Text("See all lyrics") }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { vm.previous() }, Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.SkipPrevious, "Previous", Modifier.size(34.dp))
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = onLyrics) { Text("See all lyrics") }
+                Spacer(Modifier.width(8.dp))
+                IconButton(onClick = { vm.next() }, Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.SkipNext, "Next", Modifier.size(34.dp))
+                }
+            }
         }
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
