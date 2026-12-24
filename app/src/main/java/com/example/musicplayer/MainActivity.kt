@@ -1824,6 +1824,7 @@ fun VinylNowPlaying(
             IconButton(onClick = onSleep) {
                 Icon(Icons.Filled.Bedtime, "Sleep timer", tint = if (sleepOn) primary else LocalContentColor.current)
             }
+            IconButton(onClick = onRingtone) { Icon(Icons.Filled.ContentCut, "Cut as ringtone") }
             IconButton(onClick = onBookmark) { Icon(Icons.Filled.BookmarkBorder, "Bookmarks") }
             IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
         }
@@ -1977,7 +1978,6 @@ fun VinylNowPlaying(
             )
             AssistChip(onClick = onAb, label = { Text(if (abOn) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
-            AssistChip(onClick = onRingtone, label = { Text("Cut as ringtone") })
             AssistChip(
                 onClick = { vm.cycleRepeat() },
                 label = { Text(when (ui.repeatMode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat off" }) }
@@ -2171,6 +2171,7 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
                     tint = if (sleepOn) MaterialTheme.colorScheme.primary else LocalContentColor.current
                 )
             }
+            IconButton(onClick = onRingtone) { Icon(Icons.Filled.ContentCut, "Cut as ringtone") }
             IconButton(onClick = { showBm = true }) { Icon(Icons.Filled.BookmarkBorder, "Bookmarks") }
             IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
             IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {
@@ -2245,7 +2246,6 @@ fun NowPlaying(vm: MusicViewModel, onBack: () -> Unit, onQueue: () -> Unit, onEq
             AssistChip(onClick = { showAb = true }, label = { Text(if (abA != null) "A-B on" else "A-B repeat") })
             AssistChip(onClick = onEq, label = { Text("Equalizer") })
             AssistChip(onClick = onLyrics, label = { Text("Lyrics") })
-            AssistChip(onClick = onRingtone, label = { Text("Cut as ringtone") })
         }
     }
 }
