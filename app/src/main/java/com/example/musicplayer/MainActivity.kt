@@ -1890,19 +1890,6 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             }
             Switch(checked = vinyl, onCheckedChange = { vm.setVinyl(it) })
         }
-        val lockContext = androidx.compose.ui.platform.LocalContext.current
-        val lockPrefs = remember { lockContext.getSharedPreferences("now_playing", android.content.Context.MODE_PRIVATE) }
-        var walkman by remember { mutableStateOf(lockPrefs.getBoolean("walkman", false)) }
-        fun setWalkman(value: Boolean) {
-            walkman = value
-            lockPrefs.edit().putBoolean("walkman", value).apply()
-        }
-        Text("Lockscreen style", fontSize = 16.sp)
-        Text("Changes from the next song", fontSize = 12.sp, color = Color.Gray)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !walkman, onClick = { setWalkman(false) }, label = { Text("Regular") })
-            FilterChip(selected = walkman, onClick = { setWalkman(true) }, label = { Text("Walkman") })
-        }
         Text("Skip buttons", fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = skip == 10, onClick = { vm.setSkipSec(10) }, label = { Text("10 seconds") })
