@@ -27,9 +27,18 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_LOCAL) // keep the CPU awake while music plays with the screen off
             .build()
         SleepTimer.player = player
+        PlayerWidgets.player = player
         AudioFx.init(this)
         AudioFx.attach(player.audioSessionId)
         player.addListener(object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(
+                        Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_MEDIA_METADATA_CHANGED,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED
+                    )
+                ) PlayerWidgets.update(this@PlaybackService)
+            }
+
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 SleepTimer.onTransition(reason)
             }
@@ -62,6 +71,8 @@ class PlaybackService : MediaSessionService() {
         AudioFx.release()
         SleepTimer.cancel()
         SleepTimer.player = null
+        PlayerWidgets.player = null
+        PlayerWidgets.update(this)
         session?.run { player.release(); release() }
         session = null
         super.onDestroy()
