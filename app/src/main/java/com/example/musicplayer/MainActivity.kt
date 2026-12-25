@@ -133,7 +133,10 @@ class MainActivity : ComponentActivity() {
                 )
             }
             MaterialTheme(colorScheme = scheme) {
-                Surface(Modifier.fillMaxSize(), color = bg) { App(vm) }
+                Surface(Modifier.fillMaxSize(), color = bg) {
+                    // Android 15+ draws behind the system bars, so keep the app inside them
+                    Box(Modifier.fillMaxSize().safeDrawingPadding()) { App(vm) }
+                }
             }
         }
     }
