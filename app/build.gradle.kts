@@ -9,7 +9,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.example.musicplayer"
+        applicationId = "com.sarainteractives.vibeplay"
         minSdk = 26
         targetSdk = 36
         versionCode = 2
