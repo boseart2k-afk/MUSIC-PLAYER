@@ -51,6 +51,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 import androidx.media3.common.Player
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import coil.compose.AsyncImage
 
 private fun fmtTime(ms: Long): String {
     val s = ms / 1000
@@ -149,9 +157,33 @@ private fun LineSeek(ui: PlayerUi, vm: MusicViewModel, on: Color = Color.White, 
     }
 }
 
+/** Wave-shaped seek bar. The bar heights are a pattern per song, not the real audio. */
 @Composable
-private fun BoxScope.WheelKey(place: Alignment, onClick: () -> Unit, onHold: (() -> Unit)? = null, content: @Composable () -> Unit) {
-    Box(Modifier.align(place).padding(6.dp).size(70.dp).clip(CircleShape).tapHold(onClick, onHold), Alignment.Center) { content() }
+private fun WaveSeek(ui: PlayerUi, vm: MusicViewModel, on: Color) {
+    var drag by remember { mutableStateOf<Float?>(null) }
+    val state by rememberUpdatedState(ui)
+    val frac = drag ?: progress(ui)
+    val bars = remember(ui.mediaId, ui.title) {
+        val random = java.util.Random((ui.mediaId.hashCode() * 31 + ui.title.hashCode()).toLong())
+        List(64) { 0.2f + random.nextFloat() * 0.8f }
+    }
+    Canvas(
+        Modifier.fillMaxSize().seekGesture(
+            { x, w -> (x / maxOf(1f, w)).coerceIn(0f, 1f) },
+            { drag = it },
+            { if (state.durationMs > 0) vm.seekTo((it * state.durationMs).toLong()) }
+        )
+    ) {
+        val step = size.width / bars.size
+        bars.forEachIndexed { i, h ->
+            val x = step * (i + 0.5f)
+            val half = size.height * h / 2f
+            drawLine(
+                if ((i + 0.5f) / bars.size <= frac) on else Color.White.copy(alpha = 0.3f),
+                Offset(x, size.height / 2f - half), Offset(x, size.height / 2f + half), step * 0.6f, StrokeCap.Round
+            )
+        }
+    }
 }
 
 @Composable
@@ -164,62 +196,115 @@ fun NeumorphicNowPlaying(
     val queue by vm.queue.collectAsState()
     val index by vm.queueIndex.collectAsState()
     val accent = MaterialTheme.colorScheme.primary
-    val grey = Color(0xFF999999)
-    CompositionLocalProvider(LocalContentColor provides Color.White) {
-        Column(
-            Modifier.fillMaxSize().background(Color.Black).padding(horizontal = 24.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+    val soft = Color.White.copy(alpha = 0.6f)
+    val context = LocalContext.current
+    val list = rememberLazyListState()
+    LaunchedEffect(index, queue.size) {
+        if (index in queue.indices) list.scrollToItem(maxOf(0, index - 1))
+    }
+    Box(Modifier.fillMaxSize().background(Color(0xFF15131C))) {
+        // tiny version of the artwork stretched to full screen gives a soft blurred backdrop
+        AsyncImage(
+            ImageRequest.Builder(context).data(ui.artwork).size(16).build(), null,
+            Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+        )
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.68f)))
+        CompositionLocalProvider(LocalContentColor provides Color.White) {
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-                    Spacer(Modifier.weight(1f))
-                    ModeButtons(vm, ui, accent, grey, repeat = true)
-                    ModeButtons(vm, ui, accent, grey, repeat = false)
+                    Spacer(Modifier.width(48.dp))
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("Now Playing", fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        if (queue.isNotEmpty()) Text("${index + 1} of ${queue.size} songs", fontSize = 12.sp, color = soft)
+                    }
+                    IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
                     MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
                 }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), Alignment.BottomCenter) {
-                    Art(ui.artwork, Modifier.size(minOf(maxWidth * 0.86f, maxHeight)).clip(RoundedCornerShape(8.dp)))
-                }
-                Spacer(Modifier.height(14.dp))
-                Text(ui.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(ui.artist, fontSize = 13.sp, color = grey, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(6.dp))
-                LineSeek(ui, vm)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(fmtTime(ui.positionMs), fontSize = 12.sp, color = grey)
-                    Text(if (queue.isEmpty()) "" else "${index + 1} of ${queue.size}", fontSize = 12.sp, color = grey)
-                    Text(fmtTime(ui.durationMs), fontSize = 12.sp, color = grey)
-                }
-                Spacer(Modifier.height(20.dp))
-                Box(Modifier.size(250.dp).clip(CircleShape).background(Color(0xFF171717))) {
-                    WheelKey(Alignment.TopCenter, onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
-                    WheelKey(Alignment.CenterStart, { vm.previous() }, { vm.skipBy(-skip) }) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Filled.FastRewind, "Previous, hold to rewind", Modifier.size(30.dp))
-                            Text("hold −$skip", fontSize = 9.sp, color = grey)
-                        }
-                    }
-                    WheelKey(Alignment.CenterEnd, { vm.next() }, { vm.skipBy(skip) }) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Filled.FastForward, "Next, hold to skip", Modifier.size(30.dp))
-                            Text("hold +$skip", fontSize = 9.sp, color = grey)
-                        }
-                    }
-                    WheelKey(Alignment.BottomCenter, { vm.togglePlay() }) {
-                        Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(34.dp))
-                    }
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    val card = minOf(maxWidth * 0.72f, 320.dp, LocalConfiguration.current.screenHeightDp.dp * 0.36f)
+                    var moved by remember { mutableFloatStateOf(0f) }
                     Box(
-                        Modifier.align(Alignment.Center).size(90.dp).clip(CircleShape).background(Color.Black)
-                            .clickable { songId?.let { vm.toggleFavorite(it) } },
+                        Modifier.fillMaxWidth().height(card).pointerInput(Unit) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { moved = 0f },
+                                onDragEnd = { if (moved < -80f) vm.next() else if (moved > 80f) vm.previous() }
+                            ) { change, amount -> change.consume(); moved += amount }
+                        },
                         Alignment.Center
                     ) {
-                        Icon(
-                            if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
-                            Modifier.size(30.dp), tint = if (isFav) accent else grey
-                        )
+                        // previous and next covers peeking from the sides
+                        for (side in listOf(-1, 1)) {
+                            queue.getOrNull(index + side)?.let { entry ->
+                                Art(
+                                    entry.artwork,
+                                    Modifier.offset(x = (maxWidth / 2 - card * 0.39f - 6.dp) * side.toFloat())
+                                        .size(card * 0.78f).alpha(0.45f).clip(RoundedCornerShape(10.dp))
+                                        .clickable { vm.jumpTo(index + side) }
+                                )
+                            }
+                        }
+                        Box(Modifier.size(card).shadow(16.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
+                            Art(ui.artwork, Modifier.fillMaxSize())
+                            Column(
+                                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
+                                    .padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(ui.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(ui.artist, fontSize = 13.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.align(Alignment.TopEnd)) {
+                                Icon(
+                                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
+                                    tint = if (isFav) accent else Color.White
+                                )
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(16.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(fmtTime(ui.positionMs), fontSize = 12.sp)
+                    Box(Modifier.weight(1f).height(44.dp).padding(horizontal = 10.dp)) { WaveSeek(ui, vm, accent) }
+                    Text(fmtTime(ui.durationMs), fontSize = 12.sp)
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ModeButtons(vm, ui, accent, soft, repeat = false)
+                    Box(Modifier.size(56.dp).clip(CircleShape).tapHold({ vm.previous() }, { vm.skipBy(-skip) }), Alignment.Center) {
+                        Icon(Icons.Filled.FastRewind, "Previous, hold to rewind", Modifier.size(34.dp))
+                    }
+                    RingKey(76.dp, Color.White, { vm.togglePlay() }) {
+                        Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(42.dp))
+                    }
+                    Box(Modifier.size(56.dp).clip(CircleShape).tapHold({ vm.next() }, { vm.skipBy(skip) }), Alignment.Center) {
+                        Icon(Icons.Filled.FastForward, "Next, hold to skip", Modifier.size(34.dp))
+                    }
+                    ModeButtons(vm, ui, accent, soft, repeat = true)
+                }
+                LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), state = list) {
+                    itemsIndexed(queue) { i, entry ->
+                        val color = if (i == index) accent else Color.White
+                        Row(
+                            Modifier.fillMaxWidth().clickable { vm.jumpTo(i) }.padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(Modifier.width(44.dp)) {
+                                if (i == index) Icon(Icons.Filled.GraphicEq, "Playing", tint = accent)
+                                else Text("${i + 1}.", fontSize = 14.sp, color = soft)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(entry.title, fontSize = 15.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(entry.artist, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                    }
+                }
+            }
         }
     }
 }
@@ -240,19 +325,17 @@ private val vinylThemes = listOf(
 )
 
 @Composable
-private fun VinylRecord(artwork: Any?, angle: Float, label: Color, size: Dp) {
+private fun VinylRecord(artwork: Any?, angle: Float, size: Dp) {
     Box(Modifier.size(size).shadow(16.dp, CircleShape).clip(CircleShape).background(Color.White).padding(size * 0.03f), Alignment.Center) {
         // spinning disc with grooves and gaps between tracks
         Box(Modifier.fillMaxSize().graphicsLayer { rotationZ = angle }.clip(CircleShape), Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val r = this.size.minDimension / 2f
                 drawCircle(Color(0xFF121212))
-                for (i in 0..44) drawCircle(Color.White.copy(alpha = 0.06f), r * (0.46f + i * 0.0115f), style = Stroke(0.6.dp.toPx()))
-                for (band in listOf(0.56f, 0.70f, 0.84f, 0.975f)) drawCircle(Color.Black, r * band, style = Stroke(2.5.dp.toPx()))
-                drawCircle(label, r * 0.43f)
-                drawCircle(Color.Black, r * 0.43f, style = Stroke(3.dp.toPx()))
+                for (i in 0..44) drawCircle(Color.White.copy(alpha = 0.06f), r * (0.60f + i * 0.0085f), style = Stroke(0.6.dp.toPx()))
+                for (band in listOf(0.70f, 0.84f, 0.975f)) drawCircle(Color.Black, r * band, style = Stroke(2.5.dp.toPx()))
             }
-            Art(artwork, Modifier.size(size * 0.34f).clip(CircleShape))
+            Art(artwork, Modifier.size(size * 0.55f).clip(CircleShape))
         }
         // light reflection stays still while the record turns
         Canvas(Modifier.fillMaxSize()) {
@@ -314,7 +397,7 @@ fun TurntableNowPlaying(
                 MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
             }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
-                VinylRecord(ui.artwork, angle, bg, minOf(maxWidth, maxHeight) * 0.95f)
+                VinylRecord(ui.artwork, angle, minOf(maxWidth, maxHeight))
             }
             LineSeek(ui, vm, ink, Color.Gray.copy(alpha = 0.4f))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
