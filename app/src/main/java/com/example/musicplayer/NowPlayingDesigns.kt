@@ -223,6 +223,7 @@ fun NeumorphicNowPlaying(
                 }
                 BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                     val card = minOf(maxWidth * 0.72f, 320.dp, LocalConfiguration.current.screenHeightDp.dp * 0.36f)
+                    val screenW = maxWidth
                     var moved by remember { mutableFloatStateOf(0f) }
                     Box(
                         Modifier.fillMaxWidth().height(card).pointerInput(Unit) {
@@ -238,7 +239,7 @@ fun NeumorphicNowPlaying(
                             queue.getOrNull(index + side)?.let { entry ->
                                 Art(
                                     entry.artwork,
-                                    Modifier.offset(x = (maxWidth / 2 - card * 0.39f - 6.dp) * side.toFloat())
+                                    Modifier.offset(x = (screenW / 2 - card * 0.39f - 6.dp) * side.toFloat())
                                         .size(card * 0.78f).alpha(0.45f).clip(RoundedCornerShape(10.dp))
                                         .clickable { vm.jumpTo(index + side) }
                                 )
