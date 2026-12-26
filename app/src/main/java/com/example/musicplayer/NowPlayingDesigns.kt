@@ -187,6 +187,52 @@ private fun artTint(uri: Any?): Color {
     return tint ?: fallback
 }
 
+// removes website names that some downloads add to their tags
+private fun cleanName(text: String): String =
+    text.replace(Regex("(?i)\\s*[-–|(\\[]*\\s*(www\\.)?(masstamilan|isaimini|starmusiq|tamilwire)[^,;&/]*"), "").trim()
+
+/** Music director (from the file's composer tag) above the singers. */
+@Composable
+private fun CapsuleNames(ui: PlayerUi, modifier: Modifier) {
+    val context = LocalContext.current
+    var composer by remember(ui.mediaId) { mutableStateOf("") }
+    LaunchedEffect(ui.mediaId) {
+        composer = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val id = ui.mediaId.toString().toLongOrNull()
+            if (id == null) "" else runCatching {
+                val reader = android.media.MediaMetadataRetriever()
+                try {
+                    reader.setDataSource(context, android.net.Uri.parse("content://media/external/audio/media/$id"))
+                    cleanName(reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_COMPOSER) ?: "")
+                } finally {
+                    reader.release()
+                }
+            }.getOrDefault("")
+        }
+    }
+    val all = cleanName(ui.artist).split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    // do not repeat the music director in the singer list
+    val singers = all.filterNot { it.equals(composer, ignoreCase = true) }.ifEmpty { all }.joinToString(", ")
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        val faded = Color.White.copy(alpha = 0.6f)
+        @Composable
+        fun name(text: String) = Text(
+            text.uppercase(), color = faded, fontSize = 22.sp, lineHeight = 27.sp,
+            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis
+        )
+        if (composer.isNotEmpty()) {
+            Icon(Icons.Filled.MusicNote, "Music", Modifier.size(28.dp), tint = faded)
+            name(composer)
+            Spacer(Modifier.height(16.dp))
+        }
+        if (singers.isNotEmpty()) {
+            Icon(Icons.Filled.Mic, "Singer", Modifier.size(28.dp), tint = faded)
+            name(singers)
+        }
+    }
+}
+
 /** Half circle under the record: drag along it to seek. */
 @Composable
 private fun HalfArcSeek(ui: PlayerUi, vm: MusicViewModel, ink: Color, modifier: Modifier) {
@@ -241,14 +287,7 @@ fun NeumorphicNowPlaying(
                             Modifier.fillMaxSize(), contentScale = ContentScale.Crop
                         )
                         Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.72f)))
-                        Text(
-                            ui.artist.substringBefore(",").substringBefore(" - ").uppercase(),
-                            Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = disc + 34.dp),
-                            color = Color.White.copy(alpha = 0.45f), fontSize = 30.sp, lineHeight = 34.sp,
-                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = FontWeight.Bold,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis
-                        )
+                        CapsuleNames(ui, Modifier.align(Alignment.BottomCenter).padding(start = 10.dp, end = 10.dp, bottom = disc + 34.dp))
                     }
                     // record with the artwork in the middle
                     Box(
