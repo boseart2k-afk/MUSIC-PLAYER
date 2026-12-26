@@ -59,6 +59,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import coil.compose.AsyncImage
+import kotlin.math.PI
+import kotlin.math.acos
 
 private fun fmtTime(ms: Long): String {
     val s = ms / 1000
@@ -157,32 +159,56 @@ private fun LineSeek(ui: PlayerUi, vm: MusicViewModel, on: Color = Color.White, 
     }
 }
 
-/** Wave-shaped seek bar. The bar heights are a pattern per song, not the real audio. */
+/** Main colour of the artwork, used for the tall capsule behind the record. */
 @Composable
-private fun WaveSeek(ui: PlayerUi, vm: MusicViewModel, on: Color) {
+private fun artTint(uri: Any?): Color {
+    val context = LocalContext.current
+    val fallback = MaterialTheme.colorScheme.primary
+    var tint by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(uri) {
+        val request = ImageRequest.Builder(context).data(uri).size(24).allowHardware(false).build()
+        val bitmap = ((context.imageLoader.execute(request) as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+        tint = bitmap?.let { bm ->
+            var r = 0L; var g = 0L; var b = 0L
+            for (x in 0 until bm.width) for (y in 0 until bm.height) {
+                val pixel = bm.getPixel(x, y)
+                r += android.graphics.Color.red(pixel)
+                g += android.graphics.Color.green(pixel)
+                b += android.graphics.Color.blue(pixel)
+            }
+            val n = bm.width * bm.height
+            val hsv = FloatArray(3)
+            android.graphics.Color.RGBToHSV((r / n).toInt(), (g / n).toInt(), (b / n).toInt(), hsv)
+            if (hsv[1] > 0.12f) hsv[1] = maxOf(hsv[1], 0.65f)
+            hsv[2] = 0.72f
+            Color(android.graphics.Color.HSVToColor(hsv))
+        }
+    }
+    return tint ?: fallback
+}
+
+/** Half circle under the record: drag along it to seek. */
+@Composable
+private fun HalfArcSeek(ui: PlayerUi, vm: MusicViewModel, ink: Color, modifier: Modifier) {
     var drag by remember { mutableStateOf<Float?>(null) }
     val state by rememberUpdatedState(ui)
     val frac = drag ?: progress(ui)
-    val bars = remember(ui.mediaId, ui.title) {
-        val random = java.util.Random((ui.mediaId.hashCode() * 31 + ui.title.hashCode()).toLong())
-        List(64) { 0.2f + random.nextFloat() * 0.8f }
-    }
     Canvas(
-        Modifier.fillMaxSize().seekGesture(
-            { x, w -> (x / maxOf(1f, w)).coerceIn(0f, 1f) },
+        modifier.seekGesture(
+            { x, w -> (acos(((w / 2f - x) / (w * 0.46f)).coerceIn(-1f, 1f)) / PI.toFloat()) },
             { drag = it },
             { if (state.durationMs > 0) vm.seekTo((it * state.durationMs).toLong()) }
         )
     ) {
-        val step = size.width / bars.size
-        bars.forEachIndexed { i, h ->
-            val x = step * (i + 0.5f)
-            val half = size.height * h / 2f
-            drawLine(
-                if ((i + 0.5f) / bars.size <= frac) on else Color.White.copy(alpha = 0.3f),
-                Offset(x, size.height / 2f - half), Offset(x, size.height / 2f + half), step * 0.6f, StrokeCap.Round
-            )
-        }
+        val r = size.width * 0.46f
+        val corner = Offset(center.x - r, center.y - r)
+        val box = androidx.compose.ui.geometry.Size(2 * r, 2 * r)
+        drawArc(ink.copy(alpha = 0.2f), 180f, -180f, false, corner, box, style = Stroke(1.5.dp.toPx()))
+        drawArc(ink, 180f, -180f * frac, false, corner, box, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+        val angle = PI.toFloat() * frac
+        val dot = Offset(center.x - r * cos(angle), center.y + r * sin(angle))
+        drawCircle(ink, 9.dp.toPx(), dot)
+        drawCircle(Color.White, 4.dp.toPx(), dot)
     }
 }
 
@@ -193,118 +219,82 @@ fun NeumorphicNowPlaying(
     onBack: () -> Unit, onQueue: () -> Unit, onEq: () -> Unit, onLyrics: () -> Unit, onRingtone: () -> Unit,
     onSleep: () -> Unit, onBookmark: () -> Unit, onSpeed: () -> Unit, onAb: () -> Unit
 ) {
-    val queue by vm.queue.collectAsState()
-    val index by vm.queueIndex.collectAsState()
     val accent = MaterialTheme.colorScheme.primary
-    val soft = Color.White.copy(alpha = 0.6f)
+    val paper = MaterialTheme.colorScheme.background
+    val ink = MaterialTheme.colorScheme.onBackground
+    val soft = ink.copy(alpha = 0.45f)
+    val tint = artTint(ui.artwork)
     val context = LocalContext.current
-    val list = rememberLazyListState()
-    LaunchedEffect(index, queue.size) {
-        if (index in queue.indices) list.scrollToItem(maxOf(0, index - 1))
-    }
-    Box(Modifier.fillMaxSize().background(Color(0xFF15131C))) {
-        // tiny version of the artwork stretched to full screen gives a soft blurred backdrop
-        AsyncImage(
-            ImageRequest.Builder(context).data(ui.artwork).size(16).build(), null,
-            Modifier.fillMaxSize(), contentScale = ContentScale.Crop
-        )
-        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.68f)))
-        CompositionLocalProvider(LocalContentColor provides Color.White) {
-            Column(Modifier.fillMaxSize()) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-                    Spacer(Modifier.width(48.dp))
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("Now Playing", fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                        if (queue.isNotEmpty()) Text("${index + 1} of ${queue.size} songs", fontSize = 12.sp, color = soft)
-                    }
-                    IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
-                    MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
-                }
-                BoxWithConstraints(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-                    val card = minOf(maxWidth * 0.72f, 320.dp, LocalConfiguration.current.screenHeightDp.dp * 0.36f)
-                    val screenW = maxWidth
-                    var moved by remember { mutableFloatStateOf(0f) }
+    CompositionLocalProvider(LocalContentColor provides ink) {
+        BoxWithConstraints(Modifier.fillMaxSize().background(paper)) {
+            val disc = minOf(maxWidth * 0.6f, maxHeight * 0.32f)
+            val capsule = disc + 36.dp
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(Modifier.weight(1f).fillMaxWidth(), Alignment.BottomCenter) {
                     Box(
-                        Modifier.fillMaxWidth().height(card).pointerInput(Unit) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { moved = 0f },
-                                onDragEnd = { if (moved < -80f) vm.next() else if (moved > 80f) vm.previous() }
-                            ) { change, amount -> change.consume(); moved += amount }
-                        },
-                        Alignment.Center
+                        Modifier.padding(bottom = 24.dp).width(capsule).fillMaxHeight()
+                            .shadow(12.dp, RoundedCornerShape(bottomStart = capsule / 2, bottomEnd = capsule / 2))
+                            .clip(RoundedCornerShape(bottomStart = capsule / 2, bottomEnd = capsule / 2))
                     ) {
-                        // previous and next covers peeking from the sides
-                        for (side in listOf(-1, 1)) {
-                            queue.getOrNull(index + side)?.let { entry ->
-                                Art(
-                                    entry.artwork,
-                                    Modifier.offset(x = (screenW / 2 - card * 0.39f - 6.dp) * side.toFloat())
-                                        .size(card * 0.78f).alpha(0.45f).clip(RoundedCornerShape(10.dp))
-                                        .clickable { vm.jumpTo(index + side) }
-                                )
-                            }
-                        }
-                        Box(Modifier.size(card).shadow(16.dp, RoundedCornerShape(10.dp)).clip(RoundedCornerShape(10.dp))) {
-                            Art(ui.artwork, Modifier.fillMaxSize())
-                            Column(
-                                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
-                                    .padding(12.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text(ui.title, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(ui.artist, fontSize = 13.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }, Modifier.align(Alignment.TopEnd)) {
-                                Icon(
-                                    if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
-                                    tint = if (isFav) accent else Color.White
-                                )
-                            }
-                        }
+                        AsyncImage(
+                            ImageRequest.Builder(context).data(ui.artwork).size(32).build(), null,
+                            Modifier.fillMaxSize(), contentScale = ContentScale.Crop
+                        )
+                        Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.72f)))
+                        Text(
+                            ui.artist.substringBefore(",").substringBefore(" - ").uppercase(),
+                            Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = disc + 34.dp),
+                            color = Color.White.copy(alpha = 0.45f), fontSize = 30.sp, lineHeight = 34.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = FontWeight.Bold,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    // record with the artwork in the middle
+                    Box(
+                        Modifier.padding(bottom = 42.dp).size(disc).shadow(14.dp, CircleShape).clip(CircleShape)
+                            .background(Color(0xFF141414)).padding(14.dp)
+                    ) { Art(ui.artwork, Modifier.fillMaxSize().clip(CircleShape)) }
+                    HalfArcSeek(ui, vm, ink, Modifier.size(disc + 84.dp))
+                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween) {
+                        IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+                        MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(fmtTime(ui.positionMs), fontSize = 12.sp)
-                    Box(Modifier.weight(1f).height(44.dp).padding(horizontal = 10.dp)) { WaveSeek(ui, vm, accent) }
-                    Text(fmtTime(ui.durationMs), fontSize = 12.sp)
+                Text(fmtTime(ui.positionMs) + " / " + fmtTime(ui.durationMs), fontSize = 12.sp, color = soft)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onQueue) { Icon(Icons.Filled.QueueMusic, "Queue") }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(ui.title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ui.artist, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = { songId?.let { vm.toggleFavorite(it) } }) {
+                        Icon(
+                            if (isFav) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder, "Favorite",
+                            tint = if (isFav) accent else ink
+                        )
+                    }
                 }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     ModeButtons(vm, ui, accent, soft, repeat = false)
-                    Box(Modifier.size(56.dp).clip(CircleShape).tapHold({ vm.previous() }, { vm.skipBy(-skip) }), Alignment.Center) {
-                        Icon(Icons.Filled.FastRewind, "Previous, hold to rewind", Modifier.size(34.dp))
+                    Box(Modifier.size(54.dp).clip(CircleShape).tapHold({ vm.previous() }, { vm.skipBy(-skip) }), Alignment.Center) {
+                        Icon(Icons.Filled.FastRewind, "Previous, hold to rewind", Modifier.size(32.dp))
                     }
-                    RingKey(76.dp, Color.White, { vm.togglePlay() }) {
-                        Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(42.dp))
+                    Box(Modifier.size(64.dp).clip(CircleShape).background(ink).clickable { vm.togglePlay() }, Alignment.Center) {
+                        Icon(if (ui.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow, "Play/Pause", Modifier.size(34.dp), tint = paper)
                     }
-                    Box(Modifier.size(56.dp).clip(CircleShape).tapHold({ vm.next() }, { vm.skipBy(skip) }), Alignment.Center) {
-                        Icon(Icons.Filled.FastForward, "Next, hold to skip", Modifier.size(34.dp))
+                    Box(Modifier.size(54.dp).clip(CircleShape).tapHold({ vm.next() }, { vm.skipBy(skip) }), Alignment.Center) {
+                        Icon(Icons.Filled.FastForward, "Next, hold to skip", Modifier.size(32.dp))
                     }
                     ModeButtons(vm, ui, accent, soft, repeat = true)
                 }
-                LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 20.dp), state = list) {
-                    itemsIndexed(queue) { i, entry ->
-                        val color = if (i == index) accent else Color.White
-                        Row(
-                            Modifier.fillMaxWidth().clickable { vm.jumpTo(i) }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(Modifier.width(44.dp)) {
-                                if (i == index) Icon(Icons.Filled.GraphicEq, "Playing", tint = accent)
-                                else Text("${i + 1}.", fontSize = 14.sp, color = soft)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text(entry.title, fontSize = 15.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(entry.artist, fontSize = 12.sp, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
-                    }
-                }
+                Spacer(Modifier.height(16.dp))
+                // rounded tab at the bottom opens the lyrics
+                Box(
+                    Modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(topStart = 56.dp, topEnd = 56.dp))
+                        .background(Color(0xFF232323)).clickable(onClick = onLyrics),
+                    Alignment.Center
+                ) { Text("Lyrics", color = Color.White, fontSize = 15.sp) }
             }
         }
     }
