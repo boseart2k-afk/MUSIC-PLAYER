@@ -219,17 +219,17 @@ private fun CapsuleNames(ui: PlayerUi, modifier: Modifier) {
         val faded = Color.White.copy(alpha = 0.6f)
         @Composable
         fun name(text: String) = Text(
-            text.uppercase(), color = faded, fontSize = 22.sp, lineHeight = 27.sp,
+            text.uppercase(), color = faded, fontSize = 18.sp, lineHeight = 22.sp,
             fontFamily = androidx.compose.ui.text.font.FontFamily.Serif, fontWeight = FontWeight.Bold,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis
         )
         if (composer.isNotEmpty()) {
-            Icon(Icons.Filled.MusicNote, "Music", Modifier.size(28.dp), tint = faded)
+            Icon(Icons.Filled.MusicNote, "Music", Modifier.size(22.dp), tint = faded)
             name(composer)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
         }
         if (singers.isNotEmpty()) {
-            Icon(Icons.Filled.Mic, "Singer", Modifier.size(28.dp), tint = faded)
+            Icon(Icons.Filled.Mic, "Singer", Modifier.size(22.dp), tint = faded)
             name(singers)
         }
     }
@@ -250,9 +250,14 @@ fun NeumorphicNowPlaying(
     val context = LocalContext.current
     CompositionLocalProvider(LocalContentColor provides ink) {
         BoxWithConstraints(Modifier.fillMaxSize().background(paper)) {
-            val disc = minOf(maxWidth * 0.6f, maxHeight * 0.32f)
+            val disc = minOf(maxWidth * 0.55f, maxHeight * 0.29f)
             val capsule = disc + 36.dp
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Row(Modifier.fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+                    ModeSwitch(vm, 0)
+                    MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
+                }
                 Box(Modifier.weight(1f).fillMaxWidth(), Alignment.BottomCenter) {
                     Box(
                         Modifier.padding(bottom = 24.dp).width(capsule).fillMaxHeight()
@@ -264,18 +269,13 @@ fun NeumorphicNowPlaying(
                             Modifier.fillMaxSize(), contentScale = ContentScale.Crop
                         )
                         Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.72f)))
-                        CapsuleNames(ui, Modifier.align(Alignment.BottomCenter).padding(start = 10.dp, end = 10.dp, bottom = disc + 34.dp))
+                        CapsuleNames(ui, Modifier.align(Alignment.BottomCenter).padding(start = 10.dp, end = 10.dp, bottom = disc + 26.dp))
                     }
                     // record with the artwork in the middle
                     Box(
                         Modifier.padding(bottom = 42.dp).size(disc).shadow(14.dp, CircleShape).clip(CircleShape)
                             .background(Color(0xFF141414)).padding(14.dp)
                     ) { Art(ui.artwork, Modifier.fillMaxSize().clip(CircleShape)) }
-                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween) {
-                        IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-                        ModeSwitch(vm, 0)
-                        MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
-                    }
                 }
                 Box(Modifier.padding(horizontal = 28.dp)) { LineSeek(ui, vm, ink, ink.copy(alpha = 0.2f)) }
                 Text(fmtTime(ui.positionMs) + " / " + fmtTime(ui.durationMs), fontSize = 12.sp, color = soft)

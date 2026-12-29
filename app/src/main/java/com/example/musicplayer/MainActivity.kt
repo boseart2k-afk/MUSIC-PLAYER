@@ -1806,7 +1806,6 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
     var showBackup by remember { mutableStateOf(false) }
     var showHome by remember { mutableStateOf(false) }
     val light by vm.light.collectAsState()
-    val vinyl by vm.vinyl.collectAsState()
     val skip by vm.skipSec.collectAsState()
     val layout by vm.homeLayout.collectAsState()
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -1885,13 +1884,6 @@ fun SettingsScreen(vm: MusicViewModel, onDupes: () -> Unit, onStorage: () -> Uni
             FilterChip(selected = !light && !soft, onClick = { vm.setLight(false); vm.setSoftDark(false) }, label = { Text("AMOLED Black") })
             FilterChip(selected = !light && soft, onClick = { vm.setLight(false); vm.setSoftDark(true) }, label = { Text("Soft Dark") })
             FilterChip(selected = light, onClick = { vm.setLight(true) }, label = { Text("Light") })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Vinyl mode", fontSize = 16.sp)
-                Text("Show a spinning record on Now Playing", fontSize = 12.sp, color = Color.Gray)
-            }
-            Switch(checked = vinyl, onCheckedChange = { vm.setVinyl(it) })
         }
         Text("Skip buttons", fontSize = 16.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
