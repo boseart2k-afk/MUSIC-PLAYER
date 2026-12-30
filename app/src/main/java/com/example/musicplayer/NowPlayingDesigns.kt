@@ -253,22 +253,17 @@ fun NeumorphicNowPlaying(
             val disc = minOf(maxWidth * 0.55f, maxHeight * 0.29f)
             val capsule = disc + 36.dp
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Row(Modifier.fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-                    ModeSwitch(vm, 0)
-                    MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
-                }
                 Box(Modifier.weight(1f).fillMaxWidth(), Alignment.BottomCenter) {
                     Box(
                         Modifier.padding(bottom = 24.dp).width(capsule).fillMaxHeight()
-                            .shadow(12.dp, RoundedCornerShape(topStart = 80.dp, topEnd = 80.dp, bottomStart = capsule / 2, bottomEnd = capsule / 2))
-                            .clip(RoundedCornerShape(topStart = 80.dp, topEnd = 80.dp, bottomStart = capsule / 2, bottomEnd = capsule / 2))
+                            .clip(RoundedCornerShape(bottomStart = capsule / 2, bottomEnd = capsule / 2))
                     ) {
                         AsyncImage(
                             ImageRequest.Builder(context).data(ui.artwork).size(32).build(), null,
                             Modifier.fillMaxSize(), contentScale = ContentScale.Crop
                         )
                         Box(Modifier.fillMaxSize().background(tint.copy(alpha = 0.72f)))
+                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to paper, 0.08f to paper.copy(alpha = 0.85f), 0.34f to Color.Transparent)))
                         CapsuleNames(ui, Modifier.align(Alignment.BottomCenter).padding(start = 10.dp, end = 10.dp, bottom = disc + 26.dp))
                     }
                     // record with the artwork in the middle
@@ -276,6 +271,13 @@ fun NeumorphicNowPlaying(
                         Modifier.padding(bottom = 42.dp).size(disc).shadow(14.dp, CircleShape).clip(CircleShape)
                             .background(Color(0xFF141414)).padding(14.dp)
                     ) { Art(ui.artwork, Modifier.fillMaxSize().clip(CircleShape)) }
+                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween) {
+                        IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+                        Row {
+                            ModeSwitch(vm, 0)
+                            MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
+                        }
+                    }
                 }
                 Box(Modifier.padding(horizontal = 28.dp)) { LineSeek(ui, vm, ink, ink.copy(alpha = 0.2f)) }
                 Text(fmtTime(ui.positionMs) + " / " + fmtTime(ui.durationMs), fontSize = 12.sp, color = soft)
@@ -325,27 +327,19 @@ private val walkmanMode = mutableStateOf<Boolean?>(null)
 private fun isWalkman(context: android.content.Context): Boolean =
     walkmanMode.value ?: context.getSharedPreferences("now_playing", android.content.Context.MODE_PRIVATE).getBoolean("walkman_screen", false)
 
-/** 0 = Normal, 1 = Vinyl, 2 = Walkman */
+/** 0 = Normal, 1 = Vinyl, 2 = Walkman. Each tap switches to the next one. */
 @Composable
 private fun ModeSwitch(vm: MusicViewModel, selected: Int) {
     val context = LocalContext.current
-    Row(Modifier.clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).padding(3.dp)) {
-        listOf("Normal", "Vinyl", "Walkman").forEachIndexed { i, label ->
-            Text(
-                label, fontSize = 12.sp, color = if (i == selected) Color.Black else Color.White,
-                modifier = Modifier.clip(CircleShape).background(if (i == selected) Color.White else Color.Transparent)
-                    .clickable {
-                        if (i > 0) {
-                            walkmanMode.value = i == 2
-                            context.getSharedPreferences("now_playing", android.content.Context.MODE_PRIVATE)
-                                .edit().putBoolean("walkman_screen", i == 2).apply()
-                        }
-                        vm.setVinyl(i > 0)
-                    }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            )
+    val next = (selected + 1) % 3
+    IconButton(onClick = {
+        if (next > 0) {
+            walkmanMode.value = next == 2
+            context.getSharedPreferences("now_playing", android.content.Context.MODE_PRIVATE)
+                .edit().putBoolean("walkman_screen", next == 2).apply()
         }
-    }
+        vm.setVinyl(next > 0)
+    }) { Icon(Icons.Filled.Album, "Change player style") }
 }
 
 @Composable
@@ -470,8 +464,10 @@ fun TurntableNowPlaying(
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().padding(4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
-            ModeSwitch(vm, if (walkman) 2 else 1)
-            MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
+            Row {
+                ModeSwitch(vm, if (walkman) 2 else 1)
+                MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
+            }
         }
     }
     CompositionLocalProvider(LocalContentColor provides Color.White) {
