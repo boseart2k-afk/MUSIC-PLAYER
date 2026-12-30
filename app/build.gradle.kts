@@ -12,16 +12,28 @@ android {
         applicationId = "com.sarainteractives.vibeplay"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
+        versionCode = 3
         versionName = "1.0"
+    }
+    // Release key comes from GitHub Secrets; it is never stored in the repo
+    val keystorePath = System.getenv("KEYSTORE_FILE")
+    signingConfigs {
+        if (keystorePath != null) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = "vibeplay"
+                keyPassword = System.getenv("KEYSTORE_PASSWORD")
+            }
+        }
     }
     buildTypes {
         release {
-            // Optimised build (R8). Signed with the debug key so it can be installed for testing.
+            // Optimised build (R8). Uses the debug key only when no release key is set.
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {
