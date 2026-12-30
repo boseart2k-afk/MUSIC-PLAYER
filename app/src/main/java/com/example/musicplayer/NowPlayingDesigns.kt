@@ -365,40 +365,6 @@ private fun PlainKey(label: String, icon: androidx.compose.ui.graphics.vector.Im
     }
 }
 
-/** Silver piano key like on a real tape player. */
-@Composable
-private fun TapeKey(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, modifier: Modifier, onClick: () -> Unit, onHold: (() -> Unit)? = null) {
-    Box(
-        modifier.height(50.dp).clip(RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp))
-            .background(Brush.verticalGradient(listOf(Color(0xFFF1F1F3), Color(0xFF9A9AA2)))).tapHold(onClick, onHold),
-        Alignment.Center
-    ) { Icon(icon, label, Modifier.size(28.dp), tint = Color(0xFF17171A)) }
-}
-
-/** Segmented level meter; drag or tap to seek. */
-@Composable
-private fun MeterSeek(ui: PlayerUi, vm: MusicViewModel) {
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val state by rememberUpdatedState(ui)
-    val frac = drag ?: progress(ui)
-    Canvas(
-        Modifier.fillMaxWidth().height(28.dp).seekGesture(
-            { x, w -> (x / maxOf(1f, w)).coerceIn(0f, 1f) },
-            { drag = it },
-            { if (state.durationMs > 0) vm.seekTo((it * state.durationMs).toLong()) }
-        )
-    ) {
-        val step = size.width / 32f
-        for (k in 0 until 32) {
-            val lit = (k + 0.5f) / 32f <= frac
-            drawRect(
-                if (!lit) Color(0xFF0E3B2A) else if (k > 26) Color(0xFFFF8A3D) else Color(0xFF4DFFB0),
-                Offset(k * step, size.height * 0.2f), androidx.compose.ui.geometry.Size(step * 0.65f, size.height * 0.6f)
-            )
-        }
-    }
-}
-
 /** Close-up of a record that fills the screen, with a tonearm that moves along with the song. */
 @Composable
 private fun CloseUpVinyl(ui: PlayerUi, angle: Float, frac: Float) {
@@ -501,38 +467,96 @@ fun TurntableNowPlaying(
                 }
             }
         } else {
-            // the whole player is turned sideways: hold the phone in landscape
-            BoxWithConstraints(Modifier.fillMaxSize().background(lerp(tint, Color.Black, 0.85f)), Alignment.Center) {
-                Column(Modifier.requiredSize(maxHeight, maxWidth).graphicsLayer { rotationZ = 90f }.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                    header()
-                    Row(Modifier.weight(1f).fillMaxWidth(), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
-                        Box(Modifier.fillMaxHeight().aspectRatio(1.55f, matchHeightConstraintsFirst = true)) {
-                            Cassette(ui, tint, angle, frac)
-                        }
-                        Column(
-                            Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Color(0xFF07140F))
-                                .padding(horizontal = 16.dp, vertical = 10.dp)
-                        ) {
-                            val lcd = Color(0xFF4DFFB0)
-                            val mono = androidx.compose.ui.text.font.FontFamily.Monospace
-                            Text(ui.title, color = lcd, fontFamily = mono, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(ui.artist, color = lcd.copy(alpha = 0.6f), fontFamily = mono, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            MeterSeek(ui, vm)
-                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                                Text(fmtTime(ui.positionMs), color = lcd, fontFamily = mono, fontSize = 22.sp)
-                                Text("-" + fmtTime(maxOf(0L, ui.durationMs - ui.positionMs)), color = lcd.copy(alpha = 0.6f), fontFamily = mono, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-                        TapeKey("Favorite", favIcon, Modifier.weight(1f), favorite)
-                        TapeKey("Previous, hold to rewind", Icons.Filled.FastRewind, Modifier.weight(1f), { vm.previous() }, { vm.skipBy(-skip) })
-                        TapeKey("Play/Pause", playIcon, Modifier.weight(1.5f), { vm.togglePlay() })
-                        TapeKey("Next, hold to skip", Icons.Filled.FastForward, Modifier.weight(1f), { vm.next() }, { vm.skipBy(skip) })
-                        TapeKey("Queue", Icons.Filled.QueueMusic, Modifier.weight(1f), onQueue)
-                        ModeButtons(vm, ui, Color.White, Color.White.copy(alpha = 0.35f), repeat = false)
-                        ModeButtons(vm, ui, Color.White, Color.White.copy(alpha = 0.35f), repeat = true)
+            RetroCassette(vm, ui, favIcon, playIcon, favorite, skip, angle, frac, onBack) {
+                ModeSwitch(vm, 2)
+                MoreMenu(abOn, sleepOn, onSpeed, onAb, onEq, onLyrics, onSleep, onBookmark, onRingtone)
+            }
+        }
+    }
+}
+
+private val retroStripes = listOf(Color(0xFFF2B21B), Color(0xFFF26A1B), Color(0xFFD7261E))
+private val retroOrange = Color(0xFFFF8A00)
+private val retroCream = Color(0xFFEFE3C8)
+
+@Composable
+private fun RoundKey(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, size: androidx.compose.ui.unit.Dp, ring: Color, onClick: () -> Unit, onHold: (() -> Unit)? = null) {
+    Box(
+        Modifier.size(size).shadow(8.dp, CircleShape).clip(CircleShape)
+            .background(Brush.verticalGradient(listOf(Color(0xFF3A3A3C), Color(0xFF151516))))
+            .border(2.dp, ring, CircleShape).tapHold(onClick, onHold),
+        Alignment.Center
+    ) { Icon(icon, label, Modifier.size(size * 0.5f), tint = retroCream) }
+}
+
+@Composable
+private fun RetroCassette(
+    vm: MusicViewModel, ui: PlayerUi, favIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    playIcon: androidx.compose.ui.graphics.vector.ImageVector, favorite: () -> Unit, skip: Int,
+    angle: Float, frac: Float, onBack: () -> Unit, actions: @Composable () -> Unit
+) {
+    val queue by vm.queue.collectAsState()
+    val index by vm.queueIndex.collectAsState()
+    val list = rememberLazyListState()
+    LaunchedEffect(index, queue.size) { if (index in queue.indices) list.scrollToItem(index) }
+    Column(Modifier.fillMaxSize().background(Color(0xFF191817)).padding(horizontal = 14.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.KeyboardArrowDown, "Back") }
+            Text(
+                "VIBE PLAY", Modifier.weight(1f).padding(start = 8.dp), color = retroCream,
+                fontSize = 22.sp, fontWeight = FontWeight.Black, letterSpacing = 3.sp
+            )
+            actions()
+        }
+        Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
+            retroStripes.forEach { Box(Modifier.fillMaxWidth().height(3.dp).background(it)) }
+        }
+        TapeDeck(ui.title, angle, frac)
+        Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Art(ui.artwork, Modifier.size(64.dp).clip(RoundedCornerShape(8.dp)))
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(ui.title, color = retroCream, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ui.artist, color = retroCream.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            IconButton(onClick = favorite) { Icon(favIcon, "Favorite", tint = retroOrange) }
+        }
+        LineSeek(ui, vm, retroOrange, Color(0xFF5A544C))
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+            Text(fmtTime(ui.positionMs), color = retroCream, fontSize = 12.sp)
+            Text(fmtTime(ui.durationMs), color = retroCream, fontSize = 12.sp)
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+            RoundKey("Shuffle", Icons.Filled.Shuffle, 46.dp, if (ui.shuffle) retroOrange else Color.Black, { vm.toggleShuffle() })
+            RoundKey("Previous, hold to rewind", Icons.Filled.FastRewind, 58.dp, Color.Black, { vm.previous() }, { vm.skipBy(-skip) })
+            RoundKey("Play/Pause", playIcon, 72.dp, retroOrange, { vm.togglePlay() })
+            RoundKey("Next, hold to skip", Icons.Filled.FastForward, 58.dp, Color.Black, { vm.next() }, { vm.skipBy(skip) })
+            RoundKey(
+                "Repeat", if (ui.repeatMode == Player.REPEAT_MODE_ONE) Icons.Filled.RepeatOne else Icons.Filled.Repeat,
+                46.dp, if (ui.repeatMode == Player.REPEAT_MODE_OFF) Color.Black else retroOrange, { vm.cycleRepeat() }
+            )
+        }
+        // animated level bars (decoration that moves while a song plays)
+        Canvas(Modifier.fillMaxWidth().height(28.dp)) {
+            val step = size.width / 24f
+            for (k in 0 until 24) {
+                val wave = kotlin.math.abs(sin(Math.toRadians((angle * 6f + k * 47f).toDouble()))).toFloat()
+                val h = if (ui.isPlaying) size.height * (0.15f + 0.85f * wave) else size.height * 0.15f
+                drawRect(retroStripes[k % 3], Offset(k * step + step * 0.2f, size.height - h), androidx.compose.ui.geometry.Size(step * 0.6f, h))
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(vertical = 6.dp), state = list) {
+            itemsIndexed(queue) { i, entry ->
+                val now = i == index
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, if (now) retroOrange else Color.Transparent, RoundedCornerShape(10.dp))
+                        .clickable { vm.jumpTo(i) }.padding(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Art(entry.artwork, Modifier.size(40.dp).clip(RoundedCornerShape(6.dp)))
+                    Column(Modifier.padding(start = 10.dp)) {
+                        Text(entry.title, color = if (now) retroOrange else retroCream, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(entry.artist, color = retroCream.copy(alpha = 0.6f), fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -540,45 +564,56 @@ fun TurntableNowPlaying(
     }
 }
 
-/** Cassette with the artwork on its label; the reels turn and the tape moves across with the song. */
+/** Cassette: both reels turn, and the tape winds from the left reel to the right one with the song. */
 @Composable
-private fun Cassette(ui: PlayerUi, tint: Color, angle: Float, frac: Float) {
-    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.55f).clip(RoundedCornerShape(18.dp)).background(Color(0xFF2B2B30))) {
+private fun TapeDeck(title: String, angle: Float, frac: Float) {
+    BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(1.75f)) {
         val w = maxWidth
         val h = maxHeight
         Canvas(Modifier.fillMaxSize()) {
-            fun box(x: Float, y: Float, bw: Float, bh: Float, color: Color, radius: Float = 10.dp.toPx()) =
-                drawRoundRect(
-                    color, Offset(size.width * x, size.height * y),
-                    androidx.compose.ui.geometry.Size(size.width * bw, size.height * bh),
-                    androidx.compose.ui.geometry.CornerRadius(radius)
-                )
-            box(0.05f, 0.07f, 0.9f, 0.76f, Color(0xFFF2EEE4))
-            box(0.05f, 0.34f, 0.9f, 0.34f, tint, 0f)
-            box(0.17f, 0.39f, 0.66f, 0.24f, Color(0xFF17171A), size.height * 0.12f)
-            val y = size.height * 0.51f
-            for ((x, tape) in listOf(0.29f to 1f - frac, 0.71f to frac)) {
-                val c = Offset(size.width * x, y)
-                drawCircle(Color(0xFF6D4C3A), size.height * (0.085f + 0.07f * tape), c)
-                drawCircle(Color(0xFFEDEDED), size.height * 0.08f, c)
-                rotate(angle, c) {
-                    for (k in 0..2) rotate(k * 120f, c) {
-                        drawLine(Color(0xFF17171A), c, Offset(c.x, c.y - size.height * 0.075f), 4.dp.toPx())
+            fun box(x: Float, y: Float, bw: Float, bh: Float, color: Color, radius: Float) = drawRoundRect(
+                color, Offset(size.width * x, size.height * y),
+                androidx.compose.ui.geometry.Size(size.width * bw, size.height * bh),
+                androidx.compose.ui.geometry.CornerRadius(radius)
+            )
+            box(0f, 0f, 1f, 1f, Color(0xFF0C0C0C), 16.dp.toPx())
+            box(0.015f, 0.025f, 0.97f, 0.95f, Color(0xFF2A2927), 14.dp.toPx())
+            box(0.07f, 0.09f, 0.86f, 0.72f, retroCream, 8.dp.toPx())
+            retroStripes.forEachIndexed { i, c -> box(0.07f, 0.29f + i * 0.04f, 0.86f, 0.04f, c, 0f) }
+            box(0.18f, 0.39f, 0.64f, 0.34f, Color(0xFF151413), size.height * 0.17f)
+            val cy = size.height * 0.56f
+            val full = size.height * 0.165f
+            val hub = size.height * 0.095f
+            // tape area (not radius) follows the song, like a real reel
+            fun pack(amount: Float) = kotlin.math.sqrt(hub * hub + (full * full - hub * hub) * amount)
+            for ((x, amount) in listOf(0.32f to 1f - frac, 0.68f to frac)) {
+                val c = Offset(size.width * x, cy)
+                val r = pack(amount)
+                drawCircle(Color(0xFF5B3622), r, c)
+                var ring = hub + 3.dp.toPx()
+                while (ring < r) {
+                    drawCircle(Color.Black.copy(alpha = 0.25f), ring, c, style = Stroke(1.dp.toPx()))
+                    ring += 3.dp.toPx()
+                }
+                drawCircle(Color(0xFFD9D4C8), hub, c)
+                drawCircle(Color(0xFF151413), hub * 0.68f, c)
+                rotate(angle * 2f, c) {
+                    for (k in 0..5) rotate(k * 60f, c) {
+                        drawLine(Color(0xFFD9D4C8), Offset(c.x, c.y - hub * 0.72f), Offset(c.x, c.y - hub * 0.38f), 4.dp.toPx())
                     }
                 }
             }
-            box(0.22f, 0.86f, 0.56f, 0.14f, Color(0xFF44444B))
-            for (x in listOf(0.03f, 0.97f)) for (yy in listOf(0.05f, 0.93f)) {
-                drawCircle(Color(0xFF9A9AA2), 4.dp.toPx(), Offset(size.width * x, size.height * yy))
-            }
+            box(0.45f, 0.48f, 0.10f, 0.16f, Color(0xFF3A2618), 3.dp.toPx())
+            box(0.24f, 0.83f, 0.52f, 0.15f, Color(0xFF1B1A19), 6.dp.toPx())
+            for (x in listOf(0.33f, 0.42f, 0.58f, 0.67f)) drawCircle(Color.Black, 5.dp.toPx(), Offset(size.width * x, size.height * 0.91f))
+            for (x in listOf(0.04f, 0.96f)) for (y in listOf(0.07f, 0.92f)) drawCircle(Color(0xFF8A857C), 4.dp.toPx(), Offset(size.width * x, size.height * y))
         }
-        Row(Modifier.offset(x = w * 0.08f, y = h * 0.09f).width(w * 0.84f).height(h * 0.23f), verticalAlignment = Alignment.CenterVertically) {
-            Art(ui.artwork, Modifier.size(h * 0.22f).clip(RoundedCornerShape(4.dp)))
-            Text(
-                ui.title, Modifier.padding(start = 10.dp), color = Color(0xFF222222), fontSize = 16.sp,
-                fontFamily = androidx.compose.ui.text.font.FontFamily.Cursive, maxLines = 1, overflow = TextOverflow.Ellipsis
-            )
-        }
-        Text("SIDE A · VIBE PLAY", Modifier.offset(x = w * 0.08f, y = h * 0.72f), color = Color(0xFF222222), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(
+            title, Modifier.offset(x = w * 0.11f, y = h * 0.12f).width(w * 0.78f), color = Color(0xFF1D2A52),
+            fontSize = 18.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Cursive, fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+        Text("SIDE\n  A", Modifier.offset(x = w * 0.09f, y = h * 0.52f), color = Color(0xFF222222), fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Black)
+        Text("C60", Modifier.offset(x = w * 0.835f, y = h * 0.6f), color = Color(0xFF222222), fontSize = 14.sp, fontWeight = FontWeight.Black)
     }
 }
