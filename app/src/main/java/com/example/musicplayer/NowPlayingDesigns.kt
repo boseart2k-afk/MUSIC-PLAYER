@@ -261,8 +261,8 @@ fun NeumorphicNowPlaying(
                 Box(Modifier.weight(1f).fillMaxWidth(), Alignment.BottomCenter) {
                     Box(
                         Modifier.padding(bottom = 24.dp).width(capsule).fillMaxHeight()
-                            .shadow(12.dp, RoundedCornerShape(bottomStart = capsule / 2, bottomEnd = capsule / 2))
-                            .clip(RoundedCornerShape(bottomStart = capsule / 2, bottomEnd = capsule / 2))
+                            .shadow(12.dp, RoundedCornerShape(topStart = 80.dp, topEnd = 80.dp, bottomStart = capsule / 2, bottomEnd = capsule / 2))
+                            .clip(RoundedCornerShape(topStart = 80.dp, topEnd = 80.dp, bottomStart = capsule / 2, bottomEnd = capsule / 2))
                     ) {
                         AsyncImage(
                             ImageRequest.Builder(context).data(ui.artwork).size(32).build(), null,
